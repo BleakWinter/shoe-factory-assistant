@@ -153,7 +153,7 @@ export default function OrderStyleOrdersPage() {
       </div>
       <ConfigurableTable<OrderStyleOrder> settingsKey="style-order-details" columnLabels={sizeColumnLabels(sizeColumns || [])}
         rowKey="key" loading={loading} columns={columns} dataSource={summary?.orders || []}
-        className="order-style-summary-table size-quantity-table" bordered size="middle"
+        className="order-style-summary-table size-quantity-table" size="middle"
         scroll={{ x: 480 + ((sizeColumns?.length || 0) * 52 || 160) }}
         rowSelection={{ fixed: true, selectedRowKeys: selectedKeys, onChange: (keys) => setSelectedKeys(keys.map(String)),
           getCheckboxProps: (row) => ({ disabled: generating || row.shipmentStatus !== "UNSHIPPED" || !row.hasSizeQuantities || row.detailId == null,
