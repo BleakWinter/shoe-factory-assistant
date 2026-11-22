@@ -83,6 +83,45 @@ export interface DevelopmentNoOption {
   children?: DevelopmentNoOption[];
 }
 
+export type ShipmentStatusFilter = "ALL" | "UNSHIPPED" | "SHIPPED";
+
+export interface OrderStyleQueryParams {
+  customerId?: number;
+  orderNo?: string;
+  developmentNos?: string;
+  recognitionStatus?: string;
+  shipmentStatus?: ShipmentStatusFilter;
+  page?: number;
+  size?: number;
+}
+
+export interface OrderStyleOrder {
+  key: string;
+  order: OrderRecord;
+  detailId?: number | null;
+  partNo: number;
+  lineNo?: number | null;
+  developmentNo: string;
+  imageUrl?: string;
+  quantity?: number | null;
+  shippedQuantity?: number | null;
+  unshippedQuantity?: number | null;
+  cartonCount?: number | null;
+  shipmentStatus: "UNSHIPPED" | "SHIPPED";
+  hasSizeQuantities: boolean;
+}
+
+export interface OrderStyleRecord {
+  key: string;
+  developmentNo: string;
+  imageUrl?: string;
+  quantity: number;
+  shippedQuantity: number;
+  unshippedQuantity: number;
+  orderCount: number;
+  orders: OrderStyleOrder[];
+}
+
 export interface DevelopmentNoOrderReference {
   orderId?: number;
   invoiceNo?: string;

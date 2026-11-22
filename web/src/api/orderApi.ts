@@ -5,6 +5,8 @@ import type {
   OrderRecord,
   OrderRecordDetail,
   OrderRecordQueryParams,
+  OrderStyleQueryParams,
+  OrderStyleRecord,
   OrderUploadResult,
   PageResponse,
 } from "../types/order";
@@ -79,6 +81,27 @@ export async function fetchOrders(params: OrderRecordQueryParams) {
   >("/orders", { params });
 
   return normalizePage(data, params.page, params.size);
+}
+
+export async function fetchOrderStyles(params: OrderStyleQueryParams) {
+  const { data } = await request.get<PageResponse<OrderStyleRecord>>("/orders/styles", { params });
+  return normalizePage(data, params.page, params.size);
+}
+
+export async function fetchOrderStyle(key: string, params: Pick<OrderStyleQueryParams, "customerId" | "orderNo" | "shipmentStatus">) {
+  const { data } = await request.get<OrderStyleRecord>("/orders/styles/detail", { params: { key, ...params } });
+  return data;
+}
+
+export async function generateSizeSummary(developmentNo: string, detailIds: number[]) {
+  const response = await request.post<Blob>("/orders/styles/size-summary", { developmentNo, detailIds }, { responseType: "blob" });
+  const header = response.headers["content-disposition"] as string | undefined;
+  const encodedName = header?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  let filename = `${developmentNo}_未出货尺码汇总.png`;
+  if (encodedName) {
+    try { filename = decodeURIComponent(encodedName); } catch { /* 使用默认文件名。 */ }
+  }
+  return { blob: response.data, filename };
 }
 
 export async function fetchDevelopmentNoOptions() {

@@ -21,9 +21,15 @@ request.interceptors.response.use(
     }
     return response;
   },
-  (error: AxiosError<{ message?: string }>) => {
-    const errorMessage =
-      error.response?.data?.message || error.message || "网络请求失败";
+  async (error: AxiosError<{ message?: string } | Blob>) => {
+    let errorMessage =
+      !(error.response?.data instanceof Blob) && error.response?.data?.message || error.message || "网络请求失败";
+    if (error.response?.data instanceof Blob) {
+      try {
+        const body = JSON.parse(await error.response.data.text()) as { message?: string };
+        errorMessage = body.message || errorMessage;
+      } catch { /* 非 JSON 错误保留网络错误信息。 */ }
+    }
     return Promise.reject(new Error(errorMessage));
   },
 );

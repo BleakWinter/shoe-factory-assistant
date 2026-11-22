@@ -1,5 +1,6 @@
 import {
   AccountBookOutlined,
+  AppstoreOutlined,
   BarChartOutlined,
   DollarOutlined,
   FileExcelOutlined,
@@ -16,6 +17,7 @@ import type { MenuProps, TabsProps } from "antd";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
+import { orderStyleListPath } from "./utils/orderStyleFilters";
 
 const { Header, Content, Sider } = Layout;
 
@@ -27,9 +29,10 @@ interface NavLeafItem {
   parentLabel?: string;
 }
 
-// 左侧导航按财务、打印、下单和基础配置分组。
+// 左侧导航按订单、财务、打印、下单和基础配置分组。
 const navLeafItems: NavLeafItem[] = [
-  { path: "/orders", label: "订单列表", icon: <TableOutlined /> },
+  { path: "/orders", label: "订单列表", icon: <TableOutlined />, parentKey: "order-center", parentLabel: "订单管理" },
+  { path: "/order-styles", label: "款号列表", icon: <AppstoreOutlined />, parentKey: "order-center", parentLabel: "订单管理" },
   { path: "/statistics", label: "数据统计", icon: <BarChartOutlined /> },
   {
     path: "/workshop/piecework",
@@ -146,7 +149,15 @@ const navLeafItems: NavLeafItem[] = [
 ];
 
 const menuItems: MenuProps["items"] = [
-  { key: "/orders", label: "订单列表", icon: <TableOutlined /> },
+  {
+    key: "order-center",
+    label: "订单管理",
+    icon: <TableOutlined />,
+    children: [
+      { key: "/orders", label: "订单列表", icon: <TableOutlined /> },
+      { key: "/order-styles", label: "款号列表", icon: <AppstoreOutlined /> },
+    ],
+  },
   { key: "/statistics", label: "数据统计", icon: <BarChartOutlined /> },
   {
     key: "workshop-center",
@@ -222,10 +233,20 @@ export default function App() {
       (item) => location.pathname === item.path || location.pathname.startsWith(`${item.path}/`),
     ) || navLeafItems[0];
   const isOrderDetailPage = /^\/orders\/[^/]+\/(details|manual)/.test(location.pathname);
+  const isStyleOrdersPage = location.pathname === "/order-styles/orders";
+  const styleKey = new URLSearchParams(location.search).get("style") || "";
   const routeState = location.state as { order?: { orderNo?: string; id?: number } } | null;
   const isQuotationEditor = location.pathname.startsWith("/price-configs/quotations/");
-  const pageTitle = isOrderDetailPage ? "订单明细" : isQuotationEditor ? "鞋款报价" : currentItem.label;
+  const pageTitle = isStyleOrdersPage ? "款号关联订单" : isOrderDetailPage ? "订单明细" : isQuotationEditor ? "鞋款报价" : currentItem.label;
   const currentTab = useMemo<WorkspaceTab>(() => {
+    if (isStyleOrdersPage) {
+      return {
+        key: "style-orders",
+        path: `${location.pathname}${location.search}`,
+        label: styleKey && !styleKey.startsWith("UNNAMED:") ? `款号订单 ${styleKey}` : "款号关联订单",
+        icon: <AppstoreOutlined />,
+      };
+    }
     if (isQuotationEditor) {
       return { key: "/price-configs/quotations", path: location.pathname, label: "鞋款报价", icon: <FileExcelOutlined />, state: location.state };
     }
@@ -241,12 +262,12 @@ export default function App() {
     }
     return {
       key: currentItem.path,
-      path: currentItem.path === "/price-configs" || currentItem.path === "/unpriced-styles"
+      path: currentItem.path === "/price-configs" || currentItem.path === "/unpriced-styles" || currentItem.path === "/order-styles"
         ? `${location.pathname}${location.search}` : currentItem.path,
       label: currentItem.label,
       icon: currentItem.icon,
     };
-  }, [currentItem.icon, currentItem.label, currentItem.path, isOrderDetailPage, isQuotationEditor, location.pathname, location.search, location.state, routeState?.order?.id, routeState?.order?.orderNo]);
+  }, [currentItem.icon, currentItem.label, currentItem.path, isOrderDetailPage, isStyleOrdersPage, styleKey, isQuotationEditor, location.pathname, location.search, location.state, routeState?.order?.id, routeState?.order?.orderNo]);
 
   useEffect(() => {
     setWorkspaceTabs((prev) => {
@@ -267,7 +288,14 @@ export default function App() {
     );
   }, [currentItem.parentKey]);
 
-  const breadcrumbItems = isOrderDetailPage
+  const breadcrumbItems = isStyleOrdersPage
+    ? [
+        { title: "首页" },
+        { title: "订单管理" },
+        { title: <a onClick={() => navigate(orderStyleListPath(new URLSearchParams(location.search)))}>款号列表</a> },
+        { title: "关联订单" },
+      ]
+    : isOrderDetailPage
     ? [
         { title: "首页" },
         { title: <a onClick={() => navigate("/orders")}>订单列表</a> },
