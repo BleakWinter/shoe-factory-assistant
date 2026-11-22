@@ -3,6 +3,7 @@ package com.shoefactory.assistant.service;
 import com.shoefactory.assistant.dto.DevelopmentNoOptionResponse;
 import com.shoefactory.assistant.dto.OrderRecordDetailResponse;
 import com.shoefactory.assistant.dto.OrderRecordResponse;
+import com.shoefactory.assistant.dto.OrderStyleSummaryResponse;
 import com.shoefactory.assistant.dto.OrderStatisticsResponse;
 import com.shoefactory.assistant.dto.OrderUploadResponse;
 import com.shoefactory.assistant.dto.OrderPackingDetailResponse;
@@ -35,6 +36,12 @@ public interface OrderService {
     );
 
     List<DevelopmentNoOptionResponse> listDevelopmentNoOptions();
+
+    PageResponse<OrderStyleSummaryResponse> listOrderStyles(
+            String orderNo, String developmentNos, String recognitionStatus,
+            Long customerId, String shipmentStatus, long page, long size);
+
+    OrderStyleSummaryResponse getOrderStyle(String key, String orderNo, Long customerId, String shipmentStatus);
 
     OrderStatisticsResponse getOrderStatistics();
     OrderRecordResponse getOrder(Long id);

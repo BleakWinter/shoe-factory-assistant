@@ -7,9 +7,11 @@ import com.shoefactory.assistant.dto.PageResponse;
 import com.shoefactory.assistant.entity.OrderPackingDetail;
 import com.shoefactory.assistant.entity.OrderRecord;
 import com.shoefactory.assistant.entity.OrderRecordDetail;
+import com.shoefactory.assistant.entity.ShippingNoteTaskItem;
 import com.shoefactory.assistant.mapper.OrderPackingDetailMapper;
 import com.shoefactory.assistant.mapper.OrderRecordDetailMapper;
 import com.shoefactory.assistant.mapper.OrderRecordMapper;
+import com.shoefactory.assistant.mapper.ShippingNoteTaskItemMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,6 +38,7 @@ class OrderServiceImplTest {
     @Mock private OrderRecordMapper orders;
     @Mock private OrderRecordDetailMapper details;
     @Mock private OrderPackingDetailMapper packing;
+    @Mock private ShippingNoteTaskItemMapper shipmentItems;
     @InjectMocks private OrderServiceImpl service;
 
     private final List<OrderRecord> records = new ArrayList<>();
@@ -46,6 +49,7 @@ class OrderServiceImplTest {
         TableInfoHelper.initTableInfo(assistant, OrderRecord.class);
         TableInfoHelper.initTableInfo(assistant, OrderRecordDetail.class);
         TableInfoHelper.initTableInfo(assistant, OrderPackingDetail.class);
+        TableInfoHelper.initTableInfo(assistant, ShippingNoteTaskItem.class);
     }
 
     @BeforeEach
@@ -163,6 +167,136 @@ class OrderServiceImplTest {
 
     private PageResponse<OrderRecordResponse> list(String selected) {
         return service.listOrders(null, selected, null, null, null, null, 1, 20);
+    }
+
+    @Test
+    void summarizesEachStyleAcrossOrdersAndPreservesEachOriginalDetail() {
+        records.add(order(1L, "A", "1001,1002"));
+        records.add(order(2L, "B", "1001"));
+        when(details.selectList(any())).thenReturn(List.of(
+                detail(11L, 1L, "1001", 600), detail(12L, 1L, "1001", 400),
+                detail(13L, 1L, "1002", 200), detail(21L, 2L, "1001", 300)));
+        when(shipmentItems.selectList(any())).thenReturn(List.of(shipment(11L), shipment(13L), shipment(11L)));
+
+        var all = service.listOrderStyles(null, null, null, null, "ALL", 1, 20);
+        assertThat(all.getTotal()).isEqualTo(2);
+        var style = all.getRecords().get(0);
+        assertThat(style.developmentNo()).isEqualTo("1001");
+        assertThat(style.quantity()).isEqualTo(1300);
+        assertThat(style.shippedQuantity()).isEqualTo(600);
+        assertThat(style.unshippedQuantity()).isEqualTo(700);
+        assertThat(style.orderCount()).isEqualTo(2);
+        assertThat(style.orders()).extracting(row -> row.detailId()).containsExactly(21L, 11L, 12L);
+        assertThat(style.orders()).extracting(row -> row.key()).doesNotHaveDuplicates();
+        assertThat(style.orders()).extracting(row -> row.shipmentStatus())
+                .containsOnly("UNSHIPPED", "SHIPPED");
+        assertThat(style.orders().get(1).quantity()).isEqualTo(600);
+        assertThat(style.orders().get(1).lineNo()).isEqualTo(1);
+        assertThat(style.orders().get(2).quantity()).isEqualTo(400);
+        assertThat(style.orders().get(2).lineNo()).isEqualTo(2);
+
+        var unshipped = service.listOrderStyles(null, null, null, null, "UNSHIPPED", 1, 20);
+        assertThat(unshipped.getTotal()).isEqualTo(1);
+        assertThat(unshipped.getRecords().get(0).quantity()).isEqualTo(700);
+        assertThat(unshipped.getRecords().get(0).shippedQuantity()).isZero();
+        assertThat(unshipped.getRecords().get(0).orders()).extracting(row -> row.detailId()).containsExactly(21L, 12L);
+        var shipped = service.listOrderStyles(null, null, null, null, "SHIPPED", 1, 20);
+        assertThat(shipped.getTotal()).isEqualTo(2);
+        assertThat(shipped.getRecords().get(0).orderCount()).isEqualTo(1);
+        assertThat(shipped.getRecords().get(0).orders()).extracting(row -> row.detailId()).containsExactly(11L);
+        var secondPage = service.listOrderStyles(null, null, null, null, "ALL", 2, 1);
+        assertThat(secondPage.getTotal()).isEqualTo(2);
+        assertThat(secondPage.getRecords()).extracting(row -> row.developmentNo()).containsExactly("1002");
+    }
+
+    @Test
+    void filtersStyleSegmentsBeforeGroupingAndPaginatesTheStyleSummaries() {
+        records.add(order(1L, "A", "JCD-172-1-02,JCD-172-1-020"));
+        records.add(order(2L, "B", "JCD-172-1-02"));
+        when(details.selectList(any())).thenReturn(List.of(
+                detail(11L, 1L, "JCD-172-1-02", 100), detail(12L, 1L, "JCD-172-1-020", 200),
+                detail(21L, 2L, "JCD-172-1-02", 300)));
+        when(shipmentItems.selectList(any())).thenReturn(List.of());
+
+        var selected = service.listOrderStyles(null, "172-1-02", null, null, "ALL", 1, 1);
+        assertThat(selected.getTotal()).isEqualTo(1);
+        assertThat(selected.getRecords().get(0).quantity()).isEqualTo(400);
+        assertThat(selected.getRecords().get(0).orders()).extracting(row -> row.detailId()).containsExactly(21L, 11L);
+        var secondPage = service.listOrderStyles(null, "172", null, null, "ALL", 2, 1);
+        assertThat(secondPage.getTotal()).isEqualTo(2);
+        assertThat(secondPage.getRecords().get(0).developmentNo()).isEqualTo("JCD-172-1-020");
+        assertThat(secondPage.getRecords().get(0).quantity()).isEqualTo(200);
+    }
+
+    @Test
+    void normalizesStylesAndCountsAppendedPartsAsOneOrderWhileRetainingEveryDetail() {
+        records.add(order(1L, "A", "JCD-172-1-02"));
+        records.add(order(2L, "A", "JCD-172-1-02"));
+        OrderRecord otherCustomer = order(3L, "A", "JCD-172-1-02");
+        otherCustomer.setCustomerId(2L);
+        records.add(otherCustomer);
+        var first = detail(11L, 1L, "jcd－172－1－02", 600);
+        first.setSizeQuantitiesJson("{\"36\":2}");
+        first.setCartonCount(50);
+        when(details.selectList(any())).thenReturn(List.of(first,
+                detail(21L, 2L, "JCD-172-1-02", 400), detail(31L, 3L, "JCD-172-1-02", 200)));
+        when(shipmentItems.selectList(any())).thenReturn(List.of(shipment(11L)));
+
+        var result = service.listOrderStyles(null, null, null, null, "ALL", 1, 20);
+        assertThat(result.getTotal()).isEqualTo(1);
+        var style = result.getRecords().get(0);
+        assertThat(style.developmentNo()).isEqualTo("JCD-172-1-02");
+        assertThat(style.quantity()).isEqualTo(1200);
+        assertThat(style.shippedQuantity()).isEqualTo(600);
+        assertThat(style.unshippedQuantity()).isEqualTo(600);
+        assertThat(style.orderCount()).isEqualTo(2);
+        assertThat(style.orders()).extracting(row -> row.key()).doesNotHaveDuplicates();
+        var firstPart = style.orders().get(1);
+        assertThat(firstPart.order().getPartOrderIds()).containsExactly(1L, 2L);
+        assertThat(firstPart.partNo()).isEqualTo(1);
+        assertThat(firstPart.quantity()).isEqualTo(600);
+        var secondPart = style.orders().get(2);
+        assertThat(secondPart.partNo()).isEqualTo(2);
+        assertThat(secondPart.quantity()).isEqualTo(400);
+        assertThat(secondPart.unshippedQuantity()).isEqualTo(400);
+    }
+
+    @Test
+    void doesNotInventShipmentStatusesOrQuantitiesFromUnrecognizedOrderSummaries() {
+        records.add(order(1L, "A", "JCD-172-1-02,JCD-205-3-17"));
+        assertThat(service.listOrderStyles(null, null, null, null, "ALL", 1, 20).getRecords()).isEmpty();
+        assertThat(service.listOrderStyles(null, null, null, null, "UNSHIPPED", 1, 20).getRecords()).isEmpty();
+        assertThat(service.listOrderStyles(null, null, null, null, "SHIPPED", 1, 20).getRecords()).isEmpty();
+    }
+
+    @Test
+    void loadsOneExactStyleForTheStandaloneOrderPageWithoutMatchingItsSuffixVariants() {
+        records.add(order(1L, "A", "1001,1001-1"));
+        when(details.selectList(any())).thenReturn(List.of(
+                detail(11L, 1L, "1001", 600), detail(12L, 1L, "1001-1", 400)));
+        when(shipmentItems.selectList(any())).thenReturn(List.of(shipment(11L)));
+
+        var result = service.getOrderStyle("1001", null, null, "ALL");
+        assertThat(result.developmentNo()).isEqualTo("1001");
+        assertThat(result.quantity()).isEqualTo(600);
+        assertThat(result.orders()).extracting(row -> row.detailId()).containsExactly(11L);
+        assertThat(result.orders().get(0).shipmentStatus()).isEqualTo("SHIPPED");
+    }
+
+    private OrderRecordDetail detail(long id, long orderId, String style, int quantity) {
+        var detail = new OrderRecordDetail();
+        detail.setId(id);
+        detail.setOrderId(orderId);
+        detail.setLineNo((int) (id % 10));
+        detail.setDevelopmentNo(style);
+        detail.setQuantity(quantity);
+        return detail;
+    }
+
+    private ShippingNoteTaskItem shipment(long detailId) {
+        var item = new ShippingNoteTaskItem();
+        item.setSourceDetailId(detailId);
+        return item;
     }
 
     private OrderRecord order(long id, String orderNo, String developmentNos) {
