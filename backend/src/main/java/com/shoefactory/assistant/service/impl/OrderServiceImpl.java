@@ -57,6 +57,7 @@ import com.shoefactory.assistant.service.StyleConfigService;
 import com.shoefactory.assistant.util.DevelopmentNoUtil;
 import com.shoefactory.assistant.util.FileStorageUtil;
 import com.shoefactory.assistant.util.PackingDetailMatchUtil;
+import com.shoefactory.assistant.util.OrderSizeQuantities;
 import com.shoefactory.assistant.util.StoredFile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -378,10 +379,19 @@ public class OrderServiceImpl implements OrderService {
                     String rowStatus = shippedIds.contains(detail.getId()) ? "SHIPPED" : "UNSHIPPED";
                     String imageUrl = hasText(detail.getStyleImagePath())
                             ? "/api/orders/details/" + detail.getId() + "/image" : null;
+                    Map<String, Integer> sizeQuantities = Map.of();
+                    String sizeQuantitiesError = null;
+                    if (hasText(detail.getSizeQuantitiesJson())) {
+                        try {
+                            sizeQuantities = OrderSizeQuantities.totalPairs(detail, order.getOrderNo());
+                        } catch (BusinessException error) {
+                            sizeQuantitiesError = error.getMessage();
+                        }
+                    }
                     rows.add(new OrderStyleResponse("DETAIL:" + detail.getId(), order, detail.getId(),
                             partNo, detail.getLineNo() != null ? detail.getLineNo() : detail.getRowIndex(),
                             style, imageUrl, quantity, shipped, remaining, detail.getCartonCount(), rowStatus,
-                            sumSizeQuantities(detail.getSizeQuantitiesJson()) > 0));
+                            !sizeQuantities.isEmpty(), sizeQuantities, sizeQuantitiesError));
                 }
             }
         }
@@ -407,6 +417,7 @@ public class OrderServiceImpl implements OrderService {
                     entries.stream().mapToInt(row -> nullToZero(row.shippedQuantity())).sum(),
                     entries.stream().mapToInt(row -> nullToZero(row.unshippedQuantity())).sum(),
                     (int) entries.stream().map(row -> row.order().getId()).distinct().count(),
+                    OrderSizeQuantities.columns(entries.stream().flatMap(row -> row.sizeQuantities().keySet().stream()).toList()),
                     List.copyOf(entries));
         }).toList();
     }

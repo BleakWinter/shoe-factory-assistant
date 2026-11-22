@@ -72,11 +72,34 @@ class SizeSummaryServiceTest {
                 row(11, 2, "{\"6.5/36\":2}"), row(12, 3, "{\"6.5/37\":3}"), row(13, 4, "{\"6.5\":4}")));
         var report = service.build(request(11L, 12L, 13L));
         assertThat(report.rows()).hasSize(2);
-        assertThat(report.rows()).extracting(SizeSummaryReport.Row::sizeType).containsExactly("双码", "单码");
+        assertThat(report.rows()).extracting(SizeSummaryReport.Row::sizeType).containsExactly("单码", "双码");
+        assertThat(report.rows()).extracting(SizeSummaryReport.Row::quantity).containsExactly(4, 5);
         assertThat(report.totals()).containsEntry("6.5", 6).containsEntry("6.5/37", 3);
+        assertThat(report.columns()).extracting(column -> column.key())
+                .containsExactly("5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "11", "6.5/37");
         assertThat(report.columns()).anySatisfy(column -> {
             assertThat(column.key()).isEqualTo("6.5/37"); assertThat(column.doubleLabel()).isEqualTo("37");
         });
+    }
+    @Test void placesAllSingleSizeRowsBeforePairedRowsWhileKeepingOrderWithinEachGroup() {
+        var orderA = new OrderRecord(); orderA.setId(1L); orderA.setCustomerId(1L); orderA.setOrderNo("A");
+        var orderB = new OrderRecord(); orderB.setId(2L); orderB.setCustomerId(1L); orderB.setOrderNo("B");
+        var orderC = new OrderRecord(); orderC.setId(3L); orderC.setCustomerId(1L); orderC.setOrderNo("C");
+        when(orders.selectBatchIds(anyCollection())).thenReturn(List.of(orderC, orderA, orderB));
+        var paired = row(11, 2, "{\"6.5/36\":2}");
+        var mixed = row(12, 7, "{\"7/37\":3,\"7\":4}"); mixed.setOrderId(2L);
+        var single = row(13, 7, "{\"8\":7}"); single.setOrderId(3L);
+        when(details.selectBatchIds(anyCollection())).thenReturn(List.of(single, paired, mixed));
+
+        var report = service.build(request(13L, 12L, 11L));
+
+        assertThat(report.rows()).extracting(SizeSummaryReport.Row::sizeType)
+                .containsExactly("单码", "单码", "双码", "双码");
+        assertThat(report.rows()).extracting(SizeSummaryReport.Row::orderNo).containsExactly("B", "C", "A", "B");
+        assertThat(report.rows()).extracting(SizeSummaryReport.Row::quantity).containsExactly(4, 7, 2, 3);
+        assertThat(report.orderCount()).isEqualTo(3);
+        assertThat(report.totalQuantity()).isEqualTo(16);
+        assertThat(report.totals()).containsEntry("6.5", 2).containsEntry("7", 7).containsEntry("8", 7);
     }
     @Test void refusesMixedStylesAndMissingDetails() {
         var other = row(12, 3, "{\"6\":3}"); other.setDevelopmentNo("JCD-195-24-10");

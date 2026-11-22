@@ -1,5 +1,7 @@
 package com.shoefactory.assistant.dto;
 
+import java.util.Map;
+
 /** 一条原始订单明细对应一行，相同订单、相同款号也不合并。 */
 public record OrderStyleResponse(
         String key,
@@ -14,5 +16,7 @@ public record OrderStyleResponse(
         Integer unshippedQuantity,
         Integer cartonCount,
         String shipmentStatus,
-        boolean hasSizeQuantities
+        boolean hasSizeQuantities,
+        Map<String, Integer> sizeQuantities,
+        String sizeQuantitiesError
 ) {}

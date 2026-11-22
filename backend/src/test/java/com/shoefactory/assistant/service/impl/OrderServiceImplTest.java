@@ -236,7 +236,7 @@ class OrderServiceImplTest {
         otherCustomer.setCustomerId(2L);
         records.add(otherCustomer);
         var first = detail(11L, 1L, "jcd－172－1－02", 600);
-        first.setSizeQuantitiesJson("{\"36\":2}");
+        first.setSizeQuantitiesJson("{\"36\":12}");
         first.setCartonCount(50);
         when(details.selectList(any())).thenReturn(List.of(first,
                 detail(21L, 2L, "JCD-172-1-02", 400), detail(31L, 3L, "JCD-172-1-02", 200)));
@@ -255,10 +255,49 @@ class OrderServiceImplTest {
         assertThat(firstPart.order().getPartOrderIds()).containsExactly(1L, 2L);
         assertThat(firstPart.partNo()).isEqualTo(1);
         assertThat(firstPart.quantity()).isEqualTo(600);
+        assertThat(firstPart.hasSizeQuantities()).isTrue();
+        assertThat(firstPart.sizeQuantities()).containsEntry("36", 600);
         var secondPart = style.orders().get(2);
         assertThat(secondPart.partNo()).isEqualTo(2);
         assertThat(secondPart.quantity()).isEqualTo(400);
         assertThat(secondPart.unshippedQuantity()).isEqualTo(400);
+    }
+
+    @Test
+    void exposesReconciledSizesAndKeepsInvalidOrMissingSizesFromBlockingTheDetailPage() {
+        records.add(order(1L, "A", "1001"));
+        var totalSizes = detail(11L, 1L, "1001", 5);
+        totalSizes.setCartonCount(10);
+        totalSizes.setSizeQuantitiesJson("{\"6\":2,\"7\":3}");
+        var cartonSizes = detail(12L, 1L, "1001", 20);
+        cartonSizes.setCartonCount(4);
+        cartonSizes.setSizeQuantitiesJson("{\" 6.5 ／ 36 \":2,\"6.5/37\":3}");
+        var inconsistent = detail(13L, 1L, "1001", 23);
+        inconsistent.setCartonCount(4);
+        inconsistent.setSizeQuantitiesJson("{\"6\":2,\"7\":3}");
+        var invalid = detail(14L, 1L, "1001", 2);
+        invalid.setSizeQuantitiesJson("{\"6\":2.5}");
+        var missing = detail(15L, 1L, "1001", 10);
+        when(details.selectList(any())).thenReturn(List.of(totalSizes, cartonSizes, inconsistent, invalid, missing));
+        when(shipmentItems.selectList(any())).thenReturn(List.of());
+
+        var result = service.getOrderStyle("1001", null, null, "ALL");
+
+        assertThat(result.orders()).hasSize(5);
+        assertThat(result.orders().get(0).sizeQuantities()).containsEntry("6", 2).containsEntry("7", 3);
+        assertThat(result.orders().get(1).sizeQuantities()).containsEntry("6.5/36", 8).containsEntry("6.5/37", 12);
+        assertThat(result.orders().get(1).hasSizeQuantities()).isTrue();
+        assertThat(result.sizeColumns()).extracting(column -> column.key())
+                .containsExactly("5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "11", "6.5/37");
+        assertThat(result.sizeColumns()).filteredOn(column -> column.key().equals("6.5"))
+                .singleElement().satisfies(column -> assertThat(column.doubleLabel()).isEqualTo("36"));
+        assertThat(result.sizeColumns()).filteredOn(column -> column.key().equals("6.5/37"))
+                .singleElement().satisfies(column -> assertThat(column.doubleLabel()).isEqualTo("37"));
+        assertThat(result.orders().get(2).sizeQuantities()).isEmpty();
+        assertThat(result.orders().get(2).sizeQuantitiesError()).contains("尺码合计与双数不一致");
+        assertThat(result.orders().get(3).sizeQuantitiesError()).contains("有效尺码数量");
+        assertThat(result.orders().get(4).sizeQuantitiesError()).isNull();
+        assertThat(result.orders().subList(2, 5)).allMatch(row -> !row.hasSizeQuantities());
     }
 
     @Test

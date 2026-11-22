@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shoefactory.assistant.entity.OrderDetailProcess;
 import com.shoefactory.assistant.entity.OrderRecordDetail;
+import com.shoefactory.assistant.common.BusinessException;
+import com.shoefactory.assistant.util.OrderSizeQuantities;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -41,6 +43,9 @@ public class OrderRecordDetailResponse {
     private String outsole;
     private String trademark;
     private Map<String, Integer> sizeQuantities;
+    private Map<String, Integer> displaySizeQuantities = Map.of();
+    private List<OrderSizeQuantities.Column> sizeColumns;
+    private String sizeQuantitiesError;
     private Integer quantity;
     private Integer cartonCount;
     private String cartonStart;
@@ -93,6 +98,15 @@ public class OrderRecordDetailResponse {
         response.setOutsole(detail.getOutsole());
         response.setTrademark(detail.getTrademark());
         response.setSizeQuantities(parseSizeQuantities(detail.getSizeQuantitiesJson()));
+        if (detail.getSizeQuantitiesJson() != null && !detail.getSizeQuantitiesJson().isBlank()) {
+            try {
+                response.displaySizeQuantities = OrderSizeQuantities.totalPairs(detail,
+                        orderNo == null ? "#" + detail.getOrderId() : orderNo);
+            } catch (BusinessException error) {
+                response.sizeQuantitiesError = error.getMessage();
+            }
+        }
+        response.sizeColumns = OrderSizeQuantities.columns(response.displaySizeQuantities.keySet());
         response.setQuantity(detail.getQuantity());
         response.setCartonCount(detail.getCartonCount());
         response.setCartonStart(detail.getCartonStart());
@@ -165,6 +179,9 @@ public class OrderRecordDetailResponse {
     public String getTrademark() { return trademark; }
     public void setTrademark(String trademark) { this.trademark = trademark; }
     public Map<String, Integer> getSizeQuantities() { return sizeQuantities; }
+    public Map<String, Integer> getDisplaySizeQuantities() { return displaySizeQuantities; }
+    public List<OrderSizeQuantities.Column> getSizeColumns() { return sizeColumns; }
+    public String getSizeQuantitiesError() { return sizeQuantitiesError; }
     public void setSizeQuantities(Map<String, Integer> sizeQuantities) { this.sizeQuantities = sizeQuantities; }
     public Integer getQuantity() { return quantity; }
     public void setQuantity(Integer quantity) { this.quantity = quantity; }
