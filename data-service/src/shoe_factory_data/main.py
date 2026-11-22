@@ -5,6 +5,7 @@ from fastapi import FastAPI
 
 from .reports.delivery_table import load_delivery_fonts
 from .reports.routes import router
+from .reports.size_summary import router as size_summary_router
 
 
 @asynccontextmanager
@@ -15,3 +16,4 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="鞋厂数据处理服务", lifespan=lifespan)
 app.include_router(router)
+app.include_router(size_summary_router)

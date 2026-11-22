@@ -51,6 +51,14 @@ curl --fail-with-body http://127.0.0.1:8000/reports/delivery/render \
 - `deliveryDate` 可以是 `null`，图片显示「交期待确认」。`overdueDays` 省略时为 `0`。传入空的 `orderGroups` 时，图片显示「暂无预警订单」。
 - 字段无效或图片高度超过 8192 像素时，返回 `422` JSON。单张图片绘制任务串行执行。
 
+## 未出货尺码汇总图
+
+`POST /reports/size-summary/render` 接收 Java 核验后的 `SizeSummaryReport`，返回 `image/png`。图片只包含表格：蓝色双层表头、橙色双码对照、订单数据行、合并款号单元格和底部合计；不绘制标题、时间、客户款号／颜色说明及脚注。单码数量不转换；与固定对照不一致的双码保留原始组合并单独列出。每行、各尺码合计和总双数必须一致，否则返回 `422`；绘图与货期日报共用串行锁。
+
+业务入口是 Java 的 `POST /api/orders/styles/size-summary`，请求字段为 `developmentNo` 和 `detailIds`。Java 重新读取所选明细及出货引用，拒绝已出货、混款、缺少尺码或数量无法核对的请求。仅在尺码总数乘箱数恰好等于订单双数时，才按每箱配码换算。相同订单下的多条明细按单码／双码分别汇总，重复明细 ID 只计一次。
+
+前端在款号的关联订单页默认勾选有尺码数据的未出货明细，生成后先预览，再下载 PNG。部署需同时发布 Java、前端和本服务。Java 默认请求 `http://data-service:8000/reports/size-summary/render`，可用 `APP_SIZE_SUMMARY_RENDER_URL` 覆盖，例如宿主机调试时设为 `http://127.0.0.1:8000/reports/size-summary/render`。
+
 ## 测试
 
 ```bash
