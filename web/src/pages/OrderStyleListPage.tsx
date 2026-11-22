@@ -1,5 +1,5 @@
 import { ArrowRightOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
-import { App, Button, Cascader, Form, Image, Input, Popover, Segmented, Select, Space, Table, Tag, Typography } from "antd";
+import { App, Button, Cascader, Form, Image, Input, Popover, Segmented, Select, Space, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -7,6 +7,7 @@ import { fetchDevelopmentNoOptions, fetchOrderStyles, toAssetUrl } from "../api/
 import type { DevelopmentNoOption, OrderRecord, OrderStyleQueryParams, OrderStyleRecord, ShipmentStatusFilter } from "../types/order";
 import { orderStyleSearchParams, parseOrderStyleQuery } from "../utils/orderStyleFilters";
 import { useCustomers } from "../hooks/useCustomers";
+import ConfigurableTable from "../components/ConfigurableTable";
 import "./orderStyleList.css";
 
 interface FilterValues {
@@ -165,7 +166,7 @@ export default function OrderStyleListPage() {
       {query.shipmentStatus !== "ALL" && <Typography.Paragraph type="secondary" className="order-style-filter-note">
         当前仅汇总{query.shipmentStatus === "SHIPPED" ? "已出货" : "未出货"}的订单明细。
       </Typography.Paragraph>}
-      <Table rowKey="key" loading={loading} columns={columns} dataSource={rows} className="order-style-summary-table"
+      <ConfigurableTable<OrderStyleRecord> settingsKey="style-list" rowKey="key" loading={loading} columns={columns} dataSource={rows} className="order-style-summary-table"
         locale={{ emptyText: "暂无符合条件的款号" }} scroll={{ x: 1100 }}
         pagination={{ current: query.page, pageSize: query.size, total, showSizeChanger: true, showTotal: (count) => `共 ${count} 个款号` }}
         onChange={(pagination) => setQuery((prev) => ({ ...prev, page: pagination.current ?? 1, size: pagination.pageSize ?? 20 }))} />

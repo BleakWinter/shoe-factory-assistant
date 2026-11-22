@@ -1,0 +1,41 @@
+.size-quantity-table.ant-table-wrapper .ant-table-thead > tr > th {
+  color: #fff;
+  background: #1f4e78;
+  border-color: rgb(255 255 255 / 35%);
+}
+
+.size-quantity-table.ant-table-wrapper .ant-table-thead > tr > th::before { display: none; }
+
+.order-style-size-value {
+  padding-inline: 6px !important;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.order-style-size-types {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.order-style-size-types .ant-tag { margin: 0; }
+.size-quantity-table .ant-table-thead .order-style-report-size-header { padding: 0 !important; }
+
+.order-style-report-size-heading {
+  display: flex;
+  flex-direction: column;
+  color: #fff;
+  background: #1f4e78;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 28px;
+}
+
+.order-style-report-size-top { border-bottom: 1px solid rgb(255 255 255 / 35%); }
+.order-style-report-size-top.has-comparison { background: #c65911; }
+.order-style-mixed-count { display: flex; flex-direction: column; gap: 4px; }
+.order-style-mixed-count > span { display: flex; justify-content: space-between; gap: 4px; }
+.order-style-mixed-count small { color: #64748b; font-size: 10px; }
+.order-style-size-empty { color: #cbd5e1; }

@@ -1,5 +1,5 @@
 import { ArrowLeftOutlined, DownloadOutlined, FileImageOutlined, ReloadOutlined } from "@ant-design/icons";
-import { Alert, App, Button, Image, Modal, Segmented, Space, Table, Tag, Typography } from "antd";
+import { Alert, App, Button, Image, Modal, Segmented, Space, Tag, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -8,6 +8,8 @@ import { useCustomers } from "../hooks/useCustomers";
 import type { OrderStyleOrder, OrderStyleRecord, ShipmentStatusFilter } from "../types/order";
 import { formatEmpty } from "../utils/format";
 import { orderStyleListPath, parseOrderStyleQuery } from "../utils/orderStyleFilters";
+import ConfigurableTable from "../components/ConfigurableTable";
+import { createSizeColumns, sizeColumnLabels } from "../components/OrderSizeColumns";
 import "./orderStyleList.css";
 
 function formatCount(value?: number | null) {
@@ -60,6 +62,7 @@ export default function OrderStyleOrdersPage() {
 
   const selected = (summary?.orders || []).filter((row) => selectedKeys.includes(row.key)
     && row.shipmentStatus === "UNSHIPPED" && row.hasSizeQuantities && row.detailId != null);
+  const sizeColumns = summary?.sizeColumns;
 
   async function generateImage() {
     if (!summary || selected.length === 0) return;
@@ -82,31 +85,36 @@ export default function OrderStyleOrdersPage() {
     link.click();
   }
 
-  const columns = useMemo<ColumnsType<OrderStyleOrder>>(() => [
-    {
-      title: "订单流水号", key: "orderNo", width: 230,
-      render: (_, row) => <div className="order-style-order-info">
-        <Typography.Text strong>{formatEmpty(row.order.orderNo)}</Typography.Text>
-        <Typography.Text type="secondary">
-          {customers.find((c) => c.id === row.order.customerId)?.name || row.order.customerName || "—"}
-        </Typography.Text>
-      </div>,
-    },
-    {
-      title: "明细", key: "source", width: 150,
-      render: (_, row) => <Typography.Text type="secondary">
-        {(row.order.partCount || 0) > 1 ? `第${row.partNo}份 · ` : ""}
-        {row.lineNo != null ? `第${row.lineNo}行` : `#${row.detailId}`}
-      </Typography.Text>,
-    },
-    { title: "订单日期", key: "orderDate", width: 150, render: (_, row) => formatEmpty(row.order.orderDate) },
-    { title: "订单双数", dataIndex: "quantity", width: 130, align: "right", render: formatCount },
-    {
-      title: "出货状态", dataIndex: "shipmentStatus", width: 150, align: "center",
-      render: (value: OrderStyleOrder["shipmentStatus"]) => value === "SHIPPED"
-        ? <Tag color="green">已出货</Tag> : <Tag color="gold">未出货</Tag>,
-    },
-  ], [customers]);
+  const columns = useMemo<ColumnsType<OrderStyleOrder>>(() => {
+    const sizeHeaders = createSizeColumns<OrderStyleOrder>(sizeColumns || [], (row) => row.sizeQuantities, "left");
+    return [
+      {
+        title: "订单流水号", key: "orderNo", width: 180, fixed: "left",
+        render: (_, row) => <div className="order-style-order-info">
+          <Typography.Text strong>{formatEmpty(row.order.orderNo)}</Typography.Text>
+          <Typography.Text type="secondary">
+            {customers.find((c) => c.id === row.order.customerId)?.name || row.order.customerName || "—"}
+            {row.order.orderDate ? ` · ${row.order.orderDate}` : ""}
+          </Typography.Text>
+          <Typography.Text type="secondary">
+            {(row.order.partCount || 0) > 1 ? `第${row.partNo}份 · ` : ""}
+            {row.lineNo != null ? `第${row.lineNo}行` : `#${row.detailId}`}
+          </Typography.Text>
+          {row.sizeQuantitiesError ? <Tooltip title={row.sizeQuantitiesError}><Tag color="orange">尺码待核对</Tag></Tooltip>
+            : !row.hasSizeQuantities && <Typography.Text type="secondary">暂无尺码</Typography.Text>}
+        </div>,
+      },
+      ...sizeHeaders,
+      ...(!sizeColumns?.length ? [{ title: "尺码数量（双）", key: "emptySizes", width: 160,
+        render: () => <Typography.Text type="secondary">暂无尺码</Typography.Text> }] : []),
+      { title: "订单双数", dataIndex: "quantity", width: 90, fixed: "right", align: "right", render: formatCount },
+      {
+        title: "出货状态", dataIndex: "shipmentStatus", width: 90, fixed: "right", align: "center",
+        render: (value: OrderStyleOrder["shipmentStatus"]) => value === "SHIPPED"
+          ? <Tag color="green">已出货</Tag> : <Tag color="gold">未出货</Tag>,
+      },
+    ];
+  }, [customers, sizeColumns]);
 
   return <div className="workspace order-style-page">
     <div className="page-panel order-style-heading">
@@ -138,16 +146,19 @@ export default function OrderStyleOrdersPage() {
       <div className="order-style-export-bar">
         <div>
           <Typography.Text>已选 {selected.length} 条未出货明细，共 {formatCount(selected.reduce((count, row) => count + (row.quantity || 0), 0))} 双</Typography.Text>
-          <Typography.Text type="secondary">仅可选择已有尺码数据的未出货明细</Typography.Text>
+          <Typography.Text type="secondary">仅可选择已有尺码数据的未出货明细；表内各尺码数量单位为双</Typography.Text>
         </div>
         <Button type="primary" icon={<FileImageOutlined />} loading={generating}
           disabled={loading || selected.length === 0 || !summary?.developmentNo} onClick={() => void generateImage()}>生成未出货尺码汇总图</Button>
       </div>
-      <Table<OrderStyleOrder> rowKey="key" loading={loading} columns={columns} dataSource={summary?.orders || []}
-        className="order-style-summary-table" scroll={{ x: 810 }}
-        rowSelection={{ selectedRowKeys: selectedKeys, onChange: (keys) => setSelectedKeys(keys.map(String)),
+      <ConfigurableTable<OrderStyleOrder> settingsKey="style-order-details" columnLabels={sizeColumnLabels(sizeColumns || [])}
+        rowKey="key" loading={loading} columns={columns} dataSource={summary?.orders || []}
+        className="order-style-summary-table size-quantity-table" bordered size="middle"
+        scroll={{ x: 480 + ((sizeColumns?.length || 0) * 52 || 160) }}
+        rowSelection={{ fixed: true, selectedRowKeys: selectedKeys, onChange: (keys) => setSelectedKeys(keys.map(String)),
           getCheckboxProps: (row) => ({ disabled: generating || row.shipmentStatus !== "UNSHIPPED" || !row.hasSizeQuantities || row.detailId == null,
-            title: row.shipmentStatus === "SHIPPED" ? "已出货明细不计入未出货汇总" : !row.hasSizeQuantities ? "该明细暂无尺码数据" : undefined }) }}
+            title: row.shipmentStatus === "SHIPPED" ? "已出货明细不计入未出货汇总"
+              : row.sizeQuantitiesError || (!row.hasSizeQuantities ? "该明细暂无尺码数据" : undefined) }) }}
         locale={{ emptyText: "暂无符合条件的订单明细" }}
         pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (count) => `共 ${count} 条明细` }} />
     </div>

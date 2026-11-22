@@ -109,6 +109,14 @@ export interface OrderStyleOrder {
   cartonCount?: number | null;
   shipmentStatus: "UNSHIPPED" | "SHIPPED";
   hasSizeQuantities: boolean;
+  sizeQuantities?: Record<string, number>;
+  sizeQuantitiesError?: string | null;
+}
+
+export interface OrderStyleSizeColumn {
+  key: string;
+  label: string;
+  doubleLabel?: string | null;
 }
 
 export interface OrderStyleRecord {
@@ -119,6 +127,7 @@ export interface OrderStyleRecord {
   shippedQuantity: number;
   unshippedQuantity: number;
   orderCount: number;
+  sizeColumns: OrderStyleSizeColumn[];
   orders: OrderStyleOrder[];
 }
 
@@ -253,6 +262,9 @@ export interface OrderRecordDetail {
   outsole?: string;
   trademark?: string;
   sizeQuantities?: Record<string, number>;
+  displaySizeQuantities?: Record<string, number>;
+  sizeColumns?: OrderStyleSizeColumn[];
+  sizeQuantitiesError?: string | null;
   quantity?: number;
   cartonCount?: number;
   cartonStart?: string;
@@ -283,6 +295,9 @@ export interface OrderPackingDetail {
   itemNumber?: string;
   trademark?: string;
   sizeQuantities?: Record<string, number>;
+  displaySizeQuantities?: Record<string, number>;
+  sizeColumns?: OrderStyleSizeColumn[];
+  sizeQuantitiesError?: string | null;
   cartonCount?: number;
   totalPairs?: number;
   cartonStart?: string;
