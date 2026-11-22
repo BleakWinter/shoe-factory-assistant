@@ -119,8 +119,10 @@ def render_size_summary(report: SizeSummaryRenderRequest, fonts: DeliveryFonts) 
                           font=fonts.body, fill=INK, anchor="lm")
             draw.text(((edges[2] + edges[3]) // 2, middle), row.size_type, font=fonts.body, fill=INK, anchor="mm")
             for column_index, column in enumerate(report.columns, 3):
-                draw.text((edges[column_index + 1] - 12, middle), f"{row.size_quantities.get(column.key, 0):,}",
-                          font=fonts.body, fill=INK, anchor="rm")
+                quantity = row.size_quantities.get(column.key, 0)
+                if quantity > 0:
+                    draw.text((edges[column_index + 1] - 12, middle), f"{quantity:,}",
+                              font=fonts.body, fill=INK, anchor="rm")
             draw.text((edges[-1] - 12, middle), f"{row.quantity:,}", font=fonts.body, fill=INK, anchor="rm")
             y += row_height
             draw.line((edges[0], y, edges[1], y), fill=GRID, width=1)
@@ -131,7 +133,9 @@ def render_size_summary(report: SizeSummaryRenderRequest, fonts: DeliveryFonts) 
         draw.rectangle((edges[0], table_bottom, edges[-1], total_bottom), fill=TOTAL_FILL)
         draw.text((edges[0] + 12, table_bottom + 28), "合计", font=fonts.body, fill=INK, anchor="lm")
         for index, column in enumerate(report.columns, 3):
-            draw.text((edges[index + 1] - 12, table_bottom + 28), f"{report.totals.get(column.key, 0):,}", font=fonts.body, fill=INK, anchor="rm")
+            quantity = report.totals.get(column.key, 0)
+            if quantity > 0:
+                draw.text((edges[index + 1] - 12, table_bottom + 28), f"{quantity:,}", font=fonts.body, fill=INK, anchor="rm")
         draw.text((edges[-1] - 12, table_bottom + 28), f"{report.total_quantity:,}", font=fonts.body, fill=INK, anchor="rm")
         for edge in edges:
             draw.line((edge, header_bottom, edge, total_bottom), fill=GRID, width=1)
