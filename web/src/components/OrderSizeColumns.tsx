@@ -15,13 +15,17 @@ export function SizeType({ sizes }: { sizes?: Record<string, number> }) {
 function SizeCount({ sizes, column }: { sizes?: Record<string, number>; column: OrderStyleSizeColumn }) {
   const values = sizes || {};
   const keys = Object.entries(values).filter(([, count]) => count > 0).map(([size]) => size);
-  if (keys.length === 0) return <span className="order-style-size-empty">—</span>;
+  if (keys.length === 0) return null;
   const single = column.key.includes("/") ? 0 : values[column.key] || 0;
   const pairedKey = column.key.includes("/") ? column.key : column.doubleLabel ? `${column.label}/${column.doubleLabel}` : undefined;
   const paired = pairedKey ? values[pairedKey] || 0 : 0;
+  if (single === 0 && paired === 0) return null;
   const count = (value: number) => value.toLocaleString("zh-CN");
   if (keys.some((size) => !size.includes("/")) && keys.some((size) => size.includes("/"))) {
-    return <div className="order-style-mixed-count"><span><small>单</small>{count(single)}</span><span><small>双</small>{count(paired)}</span></div>;
+    return <div className="order-style-mixed-count">
+      <span>{single > 0 && <><small>单</small>{count(single)}</>}</span>
+      <span>{paired > 0 && <><small>双</small>{count(paired)}</>}</span>
+    </div>;
   }
   return count(single + paired);
 }

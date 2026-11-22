@@ -36,6 +36,5 @@
 .order-style-report-size-top { border-bottom: 1px solid rgb(255 255 255 / 35%); }
 .order-style-report-size-top.has-comparison { background: #c65911; }
 .order-style-mixed-count { display: flex; flex-direction: column; gap: 4px; }
-.order-style-mixed-count > span { display: flex; justify-content: space-between; gap: 4px; }
+.order-style-mixed-count > span { display: flex; justify-content: space-between; gap: 4px; min-height: 20px; }
 .order-style-mixed-count small { color: #64748b; font-size: 10px; }
-.order-style-size-empty { color: #cbd5e1; }
