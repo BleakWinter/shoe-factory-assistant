@@ -76,6 +76,57 @@
   font-weight: 600;
 }
 
+.order-style-order-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.order-style-order-link {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 4px;
+}
+
+.order-style-order-link .ant-tag {
+  max-width: 150px;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.order-style-order-link:hover .ant-tag,
+.order-style-order-link:focus-visible .ant-tag {
+  border-color: #1677ff;
+}
+
+.order-style-order-more {
+  margin: 0;
+  padding: 0 7px;
+  color: #64748b;
+  background: #fafafa;
+  border: 1px solid #d9d9d9;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.order-style-order-popover {
+  max-width: min(480px, 75vw);
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.order-style-order-popover .ant-tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .order-style-shipped {
   color: #16834a;
 }

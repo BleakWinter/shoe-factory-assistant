@@ -1,10 +1,10 @@
 import { ArrowRightOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
-import { App, Button, Cascader, Form, Image, Input, Segmented, Select, Space, Table, Typography } from "antd";
+import { App, Button, Cascader, Form, Image, Input, Popover, Segmented, Select, Space, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { fetchDevelopmentNoOptions, fetchOrderStyles, toAssetUrl } from "../api/orderApi";
-import type { DevelopmentNoOption, OrderStyleQueryParams, OrderStyleRecord, ShipmentStatusFilter } from "../types/order";
+import type { DevelopmentNoOption, OrderRecord, OrderStyleQueryParams, OrderStyleRecord, ShipmentStatusFilter } from "../types/order";
 import { orderStyleSearchParams, parseOrderStyleQuery } from "../utils/orderStyleFilters";
 import { useCustomers } from "../hooks/useCustomers";
 import "./orderStyleList.css";
@@ -17,6 +17,36 @@ interface FilterValues {
 
 function formatCount(value?: number | null) {
   return value == null ? "—" : value.toLocaleString("zh-CN");
+}
+
+function OrderTags({ row }: { row: OrderStyleRecord }) {
+  const orders = [...new Map(row.orders.map(({ order }) => [order.id, order])).values()];
+  if (orders.length === 0) return "—";
+
+  const label = (order: OrderRecord) => order.orderNo?.trim() || `订单 #${order.id}`;
+  const renderTag = (order: OrderRecord) => <Link key={order.id} className="order-style-order-link"
+    to={`/orders/${order.id}/details`} state={{ order }}>
+    <Tag color="blue">{label(order)}</Tag>
+  </Link>;
+  const visibleOrders = orders.slice(0, 2);
+  const hiddenCount = orders.length - visibleOrders.length;
+  const preview = <div className="order-style-order-tags">
+    {visibleOrders.map(renderTag)}
+    {hiddenCount > 0 && <button type="button" className="order-style-order-more"
+      aria-label={`展开其余 ${hiddenCount} 个订单号`}>+{hiddenCount}</button>}
+  </div>;
+
+  return <Popover title={`订单号（${orders.length}）`} placement="topLeft" trigger={["hover", "click"]}
+    mouseEnterDelay={0.2} content={<div className="order-style-order-tags order-style-order-popover">{orders.map(renderTag)}</div>}>
+    <div aria-label={`查看全部 ${orders.length} 个订单号`}>{preview}</div>
+  </Popover>;
+}
+
+function ShipmentStatus({ row }: { row: OrderStyleRecord }) {
+  const hasShipped = row.orders.some((order) => order.shipmentStatus === "SHIPPED");
+  const hasUnshipped = row.orders.some((order) => order.shipmentStatus === "UNSHIPPED");
+  if (hasShipped && hasUnshipped) return <Tag color="orange">部分出货</Tag>;
+  return hasShipped ? <Tag color="green">已出货</Tag> : <Tag color="gold">未出货</Tag>;
 }
 
 export default function OrderStyleListPage() {
@@ -85,7 +115,7 @@ export default function OrderStyleListPage() {
 
   const columns = useMemo<ColumnsType<OrderStyleRecord>>(() => [
     {
-      title: "款号 / 开发编号", dataIndex: "developmentNo", width: 300,
+      title: "款号 / 开发编号", dataIndex: "developmentNo", width: 280,
       render: (value: string, row) => <div className="order-style-identity">
         {row.imageUrl
           ? <Image src={toAssetUrl(row.imageUrl)} width={44} height={44} className="order-style-thumbnail" preview={{ mask: "查看" }} />
@@ -93,10 +123,9 @@ export default function OrderStyleListPage() {
         <Typography.Text strong>{value || "款号未填写"}</Typography.Text>
       </div>,
     },
-    { title: "关联订单", dataIndex: "orderCount", width: 100, align: "center", render: (value: number) => `${formatCount(value)} 笔` },
+    { title: "订单号", key: "orderNos", width: 400, render: (_, row) => <OrderTags row={row} /> },
     { title: "总双数", dataIndex: "quantity", width: 120, align: "right", render: (value: number) => <span className="order-style-total">{formatCount(value)}</span> },
-    { title: "已出货双数", dataIndex: "shippedQuantity", width: 120, align: "right", render: (value: number) => <span className="order-style-shipped">{formatCount(value)}</span> },
-    { title: "未出货双数", dataIndex: "unshippedQuantity", width: 120, align: "right", render: (value: number) => <span className={value > 0 ? "order-style-unshipped" : undefined}>{formatCount(value)}</span> },
+    { title: "出货状态", key: "shipmentStatus", width: 130, align: "center", render: (_, row) => <ShipmentStatus row={row} /> },
     {
       title: "订单明细", key: "orders", width: 170, align: "center",
       render: (_, row) => <Button type="link" icon={<ArrowRightOutlined />} onClick={() => {
@@ -111,7 +140,7 @@ export default function OrderStyleListPage() {
     <div className="page-panel order-style-heading">
       <div>
         <Typography.Title level={3}>款号列表</Typography.Title>
-        <Typography.Text type="secondary">同一款号汇总一行，点击查看该款号的关联订单。</Typography.Text>
+        <Typography.Text type="secondary">同一款号汇总一行，点击订单号查看订单明细。</Typography.Text>
       </div>
       <Space size={12} wrap>
         <Segmented<ShipmentStatusFilter> value={query.shipmentStatus ?? "ALL"}
@@ -137,7 +166,7 @@ export default function OrderStyleListPage() {
         当前仅汇总{query.shipmentStatus === "SHIPPED" ? "已出货" : "未出货"}的订单明细。
       </Typography.Paragraph>}
       <Table rowKey="key" loading={loading} columns={columns} dataSource={rows} className="order-style-summary-table"
-        locale={{ emptyText: "暂无符合条件的款号" }} scroll={{ x: 930 }}
+        locale={{ emptyText: "暂无符合条件的款号" }} scroll={{ x: 1100 }}
         pagination={{ current: query.page, pageSize: query.size, total, showSizeChanger: true, showTotal: (count) => `共 ${count} 个款号` }}
         onChange={(pagination) => setQuery((prev) => ({ ...prev, page: pagination.current ?? 1, size: pagination.pageSize ?? 20 }))} />
     </div>
