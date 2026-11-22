@@ -61,6 +61,33 @@ class OrderExcelImportServiceImplTest {
     }
 
     @Test
+    void readsCachedFormulaResultsForOrderCartonRangesAndIdentifiers() throws Exception {
+        OrderImportResult result = importOrderWith(sheet -> {
+            Row first = sheet.getRow(5);
+            first.createCell(42).setCellValue(35087);
+            first.createCell(43).setCellFormula("AQ6+AO6-1");
+            first.getCell(10).setCellFormula("\"NMU\"&67376");
+            first.createCell(12).setCellFormula("50285926+0");
+            Row second = sheet.getRow(6);
+            second.createCell(42).setCellFormula("AR6+1");
+            second.createCell(43).setCellFormula("AQ7+AO7-1");
+            second.getCell(10).setCellFormula("\"\"");
+        });
+
+        var first = result.getDetails().get(0);
+        var second = result.getDetails().get(1);
+        assertEquals("35087", first.getCartonStart());
+        assertEquals("35089", first.getCartonEnd());
+        assertEquals("35090", second.getCartonStart());
+        assertEquals("35091", second.getCartonEnd());
+        assertEquals("NMU67376", first.getCustomerOrderNo());
+        assertEquals("50285926", first.getPoNo());
+        assertNull(second.getCustomerOrderNo());
+        assertEquals(43, result.getOrder().getTotalQuantity());
+        assertEquals(5, result.getOrder().getTotalCartonCount());
+    }
+
+    @Test
     void inheritsDateNextToMergedHeaderLabelWhenDetailColumnIsAbsent() throws Exception {
         OrderImportResult result = importOrderWith(sheet -> {
             Row metadata = sheet.getRow(3);
@@ -146,6 +173,44 @@ class OrderExcelImportServiceImplTest {
 
         assertEquals(1, details.size());
         assertEquals("JCD-401-1-01", details.get(0).getCompanyStyleNo());
+    }
+
+    @Test
+    void readsCachedFormulaResultsForPackingCartonRangesAndFormattedIdentifiers() throws Exception {
+        Path workbookPath = tempDir.resolve("packing-formulas.xlsx");
+        try (XSSFWorkbook workbook = new XSSFWorkbook()) {
+            Sheet sheet = workbook.createSheet("装箱单 已更新");
+            populatePackingHeader(sheet.createRow(0));
+            Row first = sheet.createRow(1);
+            populatePackingDetailRow(first);
+            first.getCell(1).setCellFormula("\"JCD-401-1-01\"");
+            first.getCell(3).setCellFormula("7+0");
+            var identifierStyle = workbook.createCellStyle();
+            identifierStyle.setDataFormat(workbook.createDataFormat().getFormat("000000"));
+            first.getCell(3).setCellStyle(identifierStyle);
+            first.getCell(9).setCellFormula("35087+0");
+            first.getCell(10).setCellFormula("J2+H2-1");
+            Row second = sheet.createRow(2);
+            populatePackingDetailRow(second);
+            second.getCell(9).setCellFormula("K2+1");
+            second.getCell(10).setCellFormula("J3+H3-1");
+            workbook.getCreationHelper().createFormulaEvaluator().evaluateAll();
+            try (OutputStream outputStream = Files.newOutputStream(workbookPath)) {
+                workbook.write(outputStream);
+            }
+        }
+
+        var details = new OrderExcelImportServiceImpl(fileStorageUtil())
+                .importPackingDetails(workbookPath, packingOrder(), "SFTEST");
+
+        assertEquals(2, details.size());
+        assertEquals("JCD-401-1-01", details.get(0).getCompanyStyleNo());
+        assertEquals("000007", details.get(0).getCustomerOrderNo());
+        assertEquals("35087", details.get(0).getCartonStart());
+        assertEquals("35087", details.get(0).getCartonEnd());
+        assertEquals("35088", details.get(1).getCartonStart());
+        assertEquals("35088", details.get(1).getCartonEnd());
+        assertEquals(20, details.stream().mapToInt(detail -> detail.getTotalPairs()).sum());
     }
 
     @Test
