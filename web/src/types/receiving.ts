@@ -5,6 +5,8 @@ export interface ReceivingRecordBox {
   actualPairs: number;
   received: boolean;
   shortReason?: string;
+  receivedAt?: string;
+  receivedRecordId?: number;
 }
 
 export interface ReceivingRecordLine {
@@ -23,6 +25,9 @@ export interface ReceivingRecordOrder {
 }
 
 export interface ReceivingRecord {
+  receivedBoxCount: number;
+  receivedPairs: number;
+  shortBoxCount: number;
   id: number;
   recordNo: string;
   operator?: string;

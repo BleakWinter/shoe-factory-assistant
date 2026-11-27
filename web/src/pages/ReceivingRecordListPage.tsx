@@ -167,7 +167,6 @@ export default function ReceivingRecordListPage() {
           </Typography.Text>
         </div>
         <Space wrap>
-          <Tag color="orange">演示数据</Tag>
           <Button
             icon={<FileAddOutlined />}
             onClick={() => navigate("/tasks/shipping-note")}

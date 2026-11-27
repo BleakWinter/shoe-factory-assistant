@@ -25,11 +25,13 @@ import com.shoefactory.assistant.mapper.OrderRecordMapper;
 import com.shoefactory.assistant.mapper.ShippingNoteTaskItemMapper;
 import com.shoefactory.assistant.mapper.ShippingNoteTaskMapper;
 import com.shoefactory.assistant.service.ShippingNoteTaskService;
+import com.shoefactory.assistant.service.ReceivingRecordService;
 import com.shoefactory.assistant.util.CustomerNameUtil;
 import com.shoefactory.assistant.util.FileStorageUtil;
 import com.shoefactory.assistant.util.PackingDetailMatchUtil;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -61,6 +63,7 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
     private final OrderRecordMapper orderRecordMapper;
     private final OrderDetailProcessMapper orderDetailProcessMapper;
     private final com.shoefactory.assistant.service.CustomerConfigService customers;
+    private final ReceivingRecordService receiving;
 
     public ShippingNoteTaskServiceImpl(
             ShippingNoteTaskMapper shippingNoteTaskMapper,
@@ -69,7 +72,8 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
             OrderPackingDetailMapper orderPackingDetailMapper,
             OrderRecordMapper orderRecordMapper,
             OrderDetailProcessMapper orderDetailProcessMapper,
-            com.shoefactory.assistant.service.CustomerConfigService customers
+            com.shoefactory.assistant.service.CustomerConfigService customers,
+            ReceivingRecordService receiving
     ) {
         this.shippingNoteTaskMapper = shippingNoteTaskMapper;
         this.shippingNoteTaskItemMapper = shippingNoteTaskItemMapper;
@@ -78,12 +82,31 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
         this.orderRecordMapper = orderRecordMapper;
         this.orderDetailProcessMapper = orderDetailProcessMapper;
         this.customers = customers;
+        this.receiving = receiving;
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ShippingNoteTaskResponse createShippingNoteTask(ShippingNoteCreateRequest request) {
         List<OrderRecordDetail> selectedOrderDetails = resolveSelectedOrderDetails(request.getItems());
+        var orderIds=selectedOrderDetails.stream().map(OrderRecordDetail::getOrderId).distinct().sorted().toList();
+        receiving.lockOrders(orderIds);
+        Long receivingRecordId=request.getReceivingRecordId();
+        if(receivingRecordId!=null) {
+            if(request.getRequestId()==null || !request.getRequestId().matches("[A-Za-z0-9_-]{8,60}"))
+                throw new BusinessException("收货开单需要有效的请求号");
+            if(request.getReceivingOrderIds()==null) throw new BusinessException("缺少收货订单选择");
+            Long replay=receiving.taskForRequest("RC-"+request.getRequestId());
+            if(replay!=null) {
+                var saved=getShippingNoteTask(replay);
+                if(!receivingRecordId.equals(saved.getReceivingRecordId()) ||
+                        !saved.getItems().stream().map(ShippingNoteItemRequest::getSourceDetailId).collect(Collectors.toSet()).equals(
+                                selectedOrderDetails.stream().map(OrderRecordDetail::getId).collect(Collectors.toSet())))
+                    throw new BusinessException("开单请求号已用于不同内容");
+                return saved;
+            }
+            receiving.validateShipping(receivingRecordId,request.getReceivingOrderIds(),selectedOrderDetails);
+        } else receiving.checkManualShipping(selectedOrderDetails);
         Map<Long, OrderRecord> orderMap = loadOrdersByOrderDetails(selectedOrderDetails);
         Long customerId = resolveCustomerId(orderMap);
         Map<Long, List<OrderPackingDetail>> packingDetailsByOrderId = loadPackingDetailsByOrderDetails(selectedOrderDetails);
@@ -93,7 +116,8 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
         ShippingNoteTask task = new ShippingNoteTask();
         task.setTaskNo(FileStorageUtil.newBusinessNo("SH"));
         task.setCustomerId(customerId);
-        task.setSourceType(1);
+        task.setSourceType(receivingRecordId==null?1:4);
+        if(receivingRecordId!=null) task.setRequestId("RC-"+request.getRequestId());
         task.setRecipientName(firstText(request.getRecipientName(),
                 customerId == null ? "达为鞋业" : customers.require(customerId).getRecipientName()));
         task.setShippingDate(request.getShippingDate() == null ? LocalDate.now() : request.getShippingDate());
@@ -107,6 +131,7 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
             shippingNoteTaskItemMapper.insert(item);
         }
 
+        if(receivingRecordId!=null) receiving.link(receivingRecordId,orderIds,task.getId());
         return getShippingNoteTask(task.getId());
     }
 
@@ -132,7 +157,11 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
                 .orderByDesc(ShippingNoteTask::getCreatedAt);
         Page<ShippingNoteTask> resultPage = shippingNoteTaskMapper.selectPage(pageRequest, wrapper);
         List<ShippingNoteTaskResponse> records = resultPage.getRecords().stream()
-                .map(task -> ShippingNoteTaskResponse.from(task, List.of()))
+                .map(task -> {
+                    var response=ShippingNoteTaskResponse.from(task,List.of());
+                    if(Integer.valueOf(4).equals(task.getSourceType())) response.setReceivingRecordId(receiving.recordForTask(task.getId()));
+                    return response;
+                })
                 .toList();
         return PageResponse.from(resultPage, records);
     }
@@ -196,7 +225,7 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ShippingNoteTaskResponse updateShippingNoteTask(Long id, ShippingNoteUpdateRequest request) {
         ShippingNoteTask task = shippingNoteTaskMapper.selectById(id);
         if (task == null) {
@@ -214,6 +243,16 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
         }
         if (request.getItems() != null) {
             List<OrderRecordDetail> selectedOrderDetails = resolveSelectedOrderDetails(request.getItems());
+            {
+                var orderIds=selectedOrderDetails.stream().map(OrderRecordDetail::getOrderId).distinct().sorted().toList();
+                receiving.lockOrders(orderIds);
+                if(Integer.valueOf(4).equals(task.getSourceType())) {
+                    var existing=shippingNoteTaskItemMapper.selectList(new LambdaQueryWrapper<ShippingNoteTaskItem>().eq(ShippingNoteTaskItem::getTaskId,id))
+                            .stream().map(ShippingNoteTaskItem::getSourceDetailId).collect(Collectors.toSet());
+                    if(!existing.equals(selectedOrderDetails.stream().map(OrderRecordDetail::getId).collect(Collectors.toSet())))
+                        throw new BusinessException("收货开出的出货单不可拆改订单明细；请删除后从收货记录重新开单");
+                } else receiving.checkManualShipping(selectedOrderDetails);
+            }
             Map<Long, OrderRecord> orderMap = loadOrdersByOrderDetails(selectedOrderDetails);
             Long customerId = resolveCustomerId(orderMap);
             Map<Long, List<OrderPackingDetail>> packingDetailsByOrderId = loadPackingDetailsByOrderDetails(selectedOrderDetails);
@@ -237,7 +276,7 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deleteShippingNoteTask(Long id) {
         ShippingNoteTask task = shippingNoteTaskMapper.selectById(id);
         if (task == null) {
@@ -246,16 +285,17 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
         if (Integer.valueOf(3).equals(task.getSourceType())) {
             throw new BusinessException("手工出货记录不能从打印任务删除");
         }
-        List<Long> sourceDetailIds = shippingNoteTaskItemMapper.selectList(
-                        new LambdaQueryWrapper<ShippingNoteTaskItem>()
-                                .select(ShippingNoteTaskItem::getSourceDetailId)
-                                .eq(ShippingNoteTaskItem::getTaskId, id))
-                .stream().map(ShippingNoteTaskItem::getSourceDetailId)
+        var taskItems = shippingNoteTaskItemMapper.selectList(new LambdaQueryWrapper<ShippingNoteTaskItem>()
+                .eq(ShippingNoteTaskItem::getTaskId,id));
+        List<Long> sourceDetailIds=taskItems.stream().map(ShippingNoteTaskItem::getSourceDetailId)
                 .filter(Objects::nonNull).distinct().toList();
+        receiving.lockOrders(taskItems.stream().map(ShippingNoteTaskItem::getOrderId)
+                .filter(Objects::nonNull).distinct().toList());
         shippingNoteTaskItemMapper.delete(new LambdaQueryWrapper<ShippingNoteTaskItem>()
                 .eq(ShippingNoteTaskItem::getTaskId, id));
         clearUnreferencedShippingPrintProcesses(sourceDetailIds);
         shippingNoteTaskMapper.deleteById(id);
+        if(Integer.valueOf(4).equals(task.getSourceType())) receiving.unlink(id);
     }
 
     private void clearUnreferencedShippingPrintProcesses(List<Long> sourceDetailIds) {
@@ -328,7 +368,9 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
                         packingDetailsByOrderId
                 ))
                 .toList();
-        return ShippingNoteTaskResponse.from(task, responseItems);
+        var response=ShippingNoteTaskResponse.from(task,responseItems);
+        if(Integer.valueOf(4).equals(task.getSourceType())) response.setReceivingRecordId(receiving.recordForTask(taskId));
+        return response;
     }
 
     private ShippingNoteTaskItem buildTaskItem(

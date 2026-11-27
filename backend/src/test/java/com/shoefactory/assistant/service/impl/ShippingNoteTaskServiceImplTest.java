@@ -44,7 +44,7 @@ class ShippingNoteTaskServiceImplTest {
     private final OrderDetailProcessMapper processMapper = mock(OrderDetailProcessMapper.class);
     private final CustomerConfigService customers = mock(CustomerConfigService.class);
     private final ShippingNoteTaskServiceImpl service = new ShippingNoteTaskServiceImpl(
-            taskMapper, itemMapper, detailMapper, packingMapper, orderMapper, processMapper, customers
+            taskMapper, itemMapper, detailMapper, packingMapper, orderMapper, processMapper, customers, mock(com.shoefactory.assistant.service.ReceivingRecordService.class)
     );
     private final List<ShippingNoteTaskItem> storedItems = new ArrayList<>();
     private ShippingNoteTask task;

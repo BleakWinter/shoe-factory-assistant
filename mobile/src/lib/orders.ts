@@ -1,10 +1,8 @@
 import type {
-  Box,
   Line,
   Order,
   ReceivingRecord,
   RecordOrder,
-  SessionBox,
 } from "../types";
 
 export function nowTime() {
@@ -97,6 +95,9 @@ export function orderStats(order: Order) {
 
 export function orderStatus(order: Order, records: ReceivingRecord[]) {
   const stats = orderStats(order);
+  if (stats.totalBoxes === 0) return "待装箱单";
+  if (records.some((record) => record.shippedOrderIds?.includes(order.id))) return "已开单";
+  if (stats.shortBoxes > 0) return "未满";
   if (stats.missingBoxes > 0) {
     return "待满箱";
   }
@@ -129,6 +130,7 @@ export function tagTone(text: string) {
 }
 
 export function recordOrderTag(order: RecordOrder) {
+  if (order.shipped) return { text: "已开单", tone: "blue" };
   if (order.complete) {
     return { text: "已齐套", tone: "green" };
   }
@@ -142,96 +144,4 @@ export function sortSizes(sizes: Record<string, number>) {
   return Object.entries(sizes).sort(([left], [right]) =>
     left.localeCompare(right, "zh-CN", { numeric: true }),
   );
-}
-
-function cloneBox(box: Box): Box {
-  return { ...box };
-}
-
-export function buildReceivingRecord(
-  orders: Order[],
-  session: SessionBox[],
-  records: ReceivingRecord[],
-): ReceivingRecord | null {
-  const groups = new Map<number, { order: Order; boxes: Array<{ line: Line; box: Box }> }>();
-
-  for (const item of session) {
-    const found = findBox(orders, item.orderId, item.boxNo);
-    if (!found) {
-      continue;
-    }
-    let group = groups.get(item.orderId);
-    if (!group) {
-      group = { order: found.order, boxes: [] };
-      groups.set(item.orderId, group);
-    }
-    group.boxes.push({ line: found.line, box: found.box });
-  }
-
-  if (groups.size === 0) {
-    return null;
-  }
-
-  const recordOrders: RecordOrder[] = [];
-  let boxCount = 0;
-  let pairs = 0;
-  let shortCount = 0;
-
-  for (const group of groups.values()) {
-    const stats = orderStats(group.order);
-    const lines = group.order.lines.map((line) => {
-      const receiving = lineReceiving(line);
-      return {
-        dev: line.dev,
-        total: receiving.totalBoxes,
-        rec: receiving.receivedBoxes,
-        short: receiving.shortBoxes,
-        missing: line.boxes.filter((box) => !box.receivedAt).map((box) => box.no),
-        boxes: group.boxes
-          .filter((item) => item.line.id === line.id)
-          .map((item) => cloneBox(item.box))
-          .sort((left, right) =>
-            left.no.localeCompare(right.no, "zh-CN", { numeric: true }),
-          ),
-      };
-    });
-    recordOrders.push({
-      id: group.order.id,
-      no: group.order.no,
-      customer: group.order.customer,
-      totalBoxes: stats.totalBoxes,
-      receivedBoxes: stats.receivedBoxes,
-      missingBoxes: stats.missingBoxes,
-      shortBoxes: stats.shortBoxes,
-      complete: stats.missingBoxes === 0 && stats.shortBoxes === 0,
-      lines,
-    });
-    for (const item of group.boxes) {
-      boxCount += 1;
-      pairs += item.box.act;
-      if (item.box.act < item.box.exp) {
-        shortCount += 1;
-      }
-    }
-  }
-
-  const completeOrders = recordOrders.filter((order) => order.complete).length;
-  const missingOrders = recordOrders.filter((order) => order.missingBoxes > 0).length;
-  const shortOrders = recordOrders.filter(
-    (order) => order.missingBoxes === 0 && order.shortBoxes > 0,
-  ).length;
-
-  return {
-    id: `R${Date.now()}`,
-    no: `R${String(records.length + 1).padStart(3, "0")}`,
-    status: "待开单",
-    time: nowTime(),
-    boxCount,
-    pairs,
-    shortCount,
-    completeOrders,
-    shortOrders,
-    missingOrders,
-    orders: recordOrders,
-  };
 }

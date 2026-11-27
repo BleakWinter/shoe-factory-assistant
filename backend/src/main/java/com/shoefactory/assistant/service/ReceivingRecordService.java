@@ -1,0 +1,733 @@
+package com.shoefactory.assistant.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.shoefactory.assistant.common.BusinessException;
+import com.shoefactory.assistant.dto.*;
+import com.shoefactory.assistant.dto.ReceivingDtos.*;
+import com.shoefactory.assistant.dto.ReceivingDtos.Record;
+import com.shoefactory.assistant.entity.*;
+import com.shoefactory.assistant.mapper.*;
+import com.shoefactory.assistant.util.FileStorageUtil;
+import com.shoefactory.assistant.util.PackingDetailMatchUtil;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.*;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** 每条记录保存本批实收；订单的齐套状态汇总历次收货，避免跨批次重复收/重复出。 */
+@Service
+public class ReceivingRecordService {
+
+    private final JdbcTemplate db;
+    private final OrderRecordMapper orders;
+    private final OrderRecordDetailMapper details;
+    private final OrderPackingDetailMapper packing;
+    private static final Pattern CARTON = Pattern.compile("^(.*?)(\\d+)([^\\d]*)$");
+    private static final Set<String> REASONS = Set.of("缺码", "无外箱", "缺双", "待补货", "其他");
+
+    public ReceivingRecordService(
+        JdbcTemplate db,
+        OrderRecordMapper orders,
+        OrderRecordDetailMapper details,
+        OrderPackingDetailMapper packing
+    ) {
+        this.db = db;
+        this.orders = orders;
+        this.details = details;
+        this.packing = packing;
+    }
+
+    private record Expected(String no, int pairs, OrderRecordDetail detail, OrderPackingDetail packing) {}
+
+    private record Received(
+        long id,
+        long recordId,
+        long packingId,
+        int expected,
+        int actual,
+        String reason,
+        LocalDateTime at
+    ) {}
+
+    private static String clean(String s) {
+        return s == null ? "" : s.trim();
+    }
+
+    private static int number(Integer n) {
+        return n == null ? 0 : n;
+    }
+
+    private static String key(String no) {
+        var match = CARTON.matcher(clean(no));
+        if (!match.matches()) throw new BusinessException("箱号格式无法识别：" + no);
+        return (
+            match.group(1).toUpperCase(Locale.ROOT) +
+            Long.parseLong(match.group(2)) +
+            match.group(3).toUpperCase(Locale.ROOT)
+        );
+    }
+
+    public void lockOrders(Collection<Long> ids) {
+        for (long id : new TreeSet<>(ids)) {
+            if (orders.selectForUpdate(id) == null) throw new BusinessException("订单不存在：" + id);
+        }
+    }
+
+    private OrderRecord order(long id) {
+        var order = orders.selectById(id);
+        if (order == null) throw new BusinessException("订单不存在：" + id);
+        return order;
+    }
+
+    private List<OrderRecordDetail> orderDetails(long id) {
+        return details.selectList(
+            new LambdaQueryWrapper<OrderRecordDetail>()
+                .eq(OrderRecordDetail::getOrderId, id)
+                .orderByAsc(OrderRecordDetail::getId)
+        );
+    }
+
+    private List<OrderPackingDetail> orderPacking(long id) {
+        return packing.selectList(
+            new LambdaQueryWrapper<OrderPackingDetail>()
+                .eq(OrderPackingDetail::getOrderId, id)
+                .orderByAsc(OrderPackingDetail::getId)
+        );
+    }
+
+    private LinkedHashMap<String, Expected> expected(long orderId) {
+        var lines = orderDetails(orderId);
+        var result = new LinkedHashMap<String, Expected>();
+        for (var pack : orderPacking(orderId)) {
+            var matches = lines
+                .stream()
+                .filter(d -> PackingDetailMatchUtil.isMatchingPackingDetail(d, pack))
+                .toList();
+            if (matches.size() != 1) throw new BusinessException(
+                "订单 " + order(orderId).getOrderNo() + " 的装箱行无法唯一匹配订单明细，请先在 PC 修正"
+            );
+            var start = CARTON.matcher(clean(pack.getCartonStart()));
+            var end = CARTON.matcher(
+                clean(pack.getCartonEnd()).isEmpty()
+                    ? clean(pack.getCartonStart())
+                    : clean(pack.getCartonEnd())
+            );
+            if (
+                !start.matches() ||
+                !end.matches() ||
+                !start.group(1).equalsIgnoreCase(end.group(1)) ||
+                !start.group(3).equalsIgnoreCase(end.group(3))
+            ) throw new BusinessException("装箱箱号范围不合法");
+            long from = Long.parseLong(start.group(2)),
+                to = Long.parseLong(end.group(2));
+            long count = to - from + 1;
+            if (
+                count <= 0 || count > 10000 || count != number(pack.getCartonCount())
+            ) throw new BusinessException("箱号范围与箱数不一致，请先在 PC 修正");
+            int total = number(pack.getTotalPairs());
+            if (total <= 0) total =
+                OrderPackingDetailResponse.from(pack)
+                    .getSizeQuantities()
+                    .values()
+                    .stream()
+                    .mapToInt(Integer::intValue)
+                    .sum() * (int) count;
+            if (total <= 0 || total % count != 0) throw new BusinessException(
+                "每箱应装双数不明确，请先拆分装箱行"
+            );
+            int width = start.group(2).length();
+            for (long n = from; n <= to; n++) {
+                String no =
+                    start.group(1) + String.format(Locale.ROOT, "%0" + width + "d", n) + start.group(3);
+                if (
+                    result.putIfAbsent(
+                        key(no),
+                        new Expected(no, total / (int) count, matches.get(0), pack)
+                    ) != null
+                ) throw new BusinessException("同一订单箱号重复：" + no + "，请先在 PC 修正");
+            }
+        }
+        return result;
+    }
+
+    private Map<String, Received> received(long orderId) {
+        var result = new LinkedHashMap<String, Received>();
+        db.query(
+            "SELECT * FROM receiving_record_box WHERE order_id=? AND received=1 ORDER BY id",
+            rs -> {
+                String k = key(rs.getString("carton_no"));
+                var item = new Received(
+                    rs.getLong("id"),
+                    rs.getLong("record_id"),
+                    rs.getLong("packing_detail_id"),
+                    rs.getInt("expected_pairs"),
+                    rs.getInt("actual_pairs"),
+                    rs.getString("short_reason"),
+                    rs.getTimestamp("received_at").toLocalDateTime()
+                );
+                if (result.putIfAbsent(k, item) != null) throw new BusinessException(
+                    "同一箱存在重复收货数据，请先核对"
+                );
+            },
+            orderId
+        );
+        return result;
+    }
+
+    private boolean matches(Expected e, Received r) {
+        return r != null && r.packingId() == e.packing().getId() && r.expected() == e.pairs();
+    }
+
+    private boolean hasShipping(long id) {
+        return (
+            db.queryForObject(
+                "SELECT COUNT(*) FROM shipping_note_task_item WHERE order_id=?",
+                Long.class,
+                id
+            ) > 0
+        );
+    }
+
+    private boolean shipped(long id) {
+        var ids = orderDetails(id).stream().map(OrderRecordDetail::getId).collect(Collectors.toSet());
+        if (ids.isEmpty()) return false;
+        var actual = db.queryForList(
+            "SELECT DISTINCT source_detail_id FROM shipping_note_task_item WHERE order_id=?",
+            Long.class,
+            id
+        );
+        return actual.containsAll(ids);
+    }
+
+    private String fingerprint(Receipt receipt) {
+        try {
+            var sorted = receipt
+                .boxes()
+                .stream()
+                .sorted(Comparator.comparing(ReceiptBox::orderId).thenComparing(b -> key(b.cartonNo())))
+                .toList();
+            String canonical = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(
+                List.of(clean(receipt.operator()), sorted)
+            );
+            return HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8))
+            );
+        } catch (Exception ex) {
+            throw new BusinessException("收货请求格式不合法");
+        }
+    }
+
+    private Long replay(String requestId, String hash) {
+        var found = db.queryForList(
+            "SELECT id, request_hash FROM receiving_record WHERE request_id=? FOR UPDATE",
+            requestId
+        );
+        if (found.isEmpty()) return null;
+        if (!hash.equals(found.get(0).get("request_hash"))) throw new BusinessException(
+            "同一收货请求号不能用于不同的收货内容"
+        );
+        return ((Number) found.get(0).get("id")).longValue();
+    }
+
+    @Transactional
+    public Record receive(Receipt receipt) {
+        var ids = receipt.boxes().stream().map(ReceiptBox::orderId).distinct().sorted().toList();
+        lockOrders(ids);
+        Long existing = replay(receipt.requestId(), fingerprint(receipt));
+        if (existing != null) return get(existing);
+        var selected = new LinkedHashMap<Long, Map<String, ReceiptBox>>();
+        for (var box : receipt.boxes()) {
+            if (
+                selected
+                    .computeIfAbsent(box.orderId(), i -> new LinkedHashMap<>())
+                    .putIfAbsent(key(box.cartonNo()), box) != null
+            ) throw new BusinessException("本次收货包含重复箱号");
+        }
+        var all = new LinkedHashMap<Long, LinkedHashMap<String, Expected>>();
+        for (long id : ids) {
+            if (!Integer.valueOf(1).equals(order(id).getSourceType())) throw new BusinessException(
+                "当前收货仅支持 Excel 订单"
+            );
+            if (hasShipping(id)) throw new BusinessException("订单已有出货明细，不能再收货");
+            var expected = expected(id);
+            var old = received(id);
+            all.put(id, expected);
+            for (var entry : selected.get(id).entrySet()) {
+                var e = expected.get(entry.getKey());
+                var b = entry.getValue();
+                if (e == null) throw new BusinessException("订单中不存在箱号：" + b.cartonNo());
+                if (old.containsKey(entry.getKey())) throw new BusinessException(
+                    "箱 " + e.no() + " 已收货，请刷新后重试"
+                );
+                if (b.actualPairs() > e.pairs()) throw new BusinessException("实收双数不能超过应装双数");
+                if (
+                    b.actualPairs() < e.pairs() && !REASONS.contains(clean(b.shortReason()))
+                ) throw new BusinessException("未满箱必须填写有效原因");
+            }
+        }
+        var now = LocalDateTime.now();
+        var holder = new GeneratedKeyHolder();
+        db.update(connection -> {
+            var ps = connection.prepareStatement(
+                "INSERT INTO receiving_record(record_no,request_id,request_hash,status,order_count,operator,finished_at) VALUES(?,?,?,'RECEIVED',?,?,?)",
+                new String[] { "id" }
+            );
+            ps.setString(1, FileStorageUtil.newBusinessNo("R"));
+            ps.setString(2, receipt.requestId());
+            ps.setString(3, fingerprint(receipt));
+            ps.setInt(4, ids.size());
+            ps.setString(5, clean(receipt.operator()));
+            ps.setObject(6, now);
+            return ps;
+        }, holder);
+        long recordId = Objects.requireNonNull(holder.getKey()).longValue();
+        int pairs = 0,
+            shorts = 0;
+        for (long id : ids)
+            for (var entry : all.get(id).entrySet()) {
+                var e = entry.getValue();
+                var b = selected.get(id).get(entry.getKey());
+                int actual = b == null ? 0 : b.actualPairs();
+                boolean shortBox = b != null && actual < e.pairs();
+                if (b != null) {
+                    pairs += actual;
+                    if (shortBox) shorts++;
+                }
+                db.update(
+                    "INSERT INTO receiving_record_box(record_id,order_id,order_detail_id,packing_detail_id,order_no,development_no,carton_no,expected_pairs,actual_pairs,received,short_reason,operator,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    recordId,
+                    id,
+                    e.detail().getId(),
+                    e.packing().getId(),
+                    order(id).getOrderNo(),
+                    e.detail().getDevelopmentNo(),
+                    e.no(),
+                    e.pairs(),
+                    actual,
+                    b == null ? 0 : 1,
+                    shortBox ? clean(b.shortReason()) : null,
+                    clean(receipt.operator()),
+                    b == null ? null : now
+                );
+            }
+        db.update(
+            "UPDATE receiving_record SET received_box_count=?,received_pairs=?,short_box_count=? WHERE id=?",
+            receipt.boxes().size(),
+            pairs,
+            shorts,
+            recordId
+        );
+        return get(recordId);
+    }
+
+    private List<Long> recordOrders(long recordId) {
+        return db.queryForList(
+            "SELECT DISTINCT order_id FROM receiving_record_box WHERE record_id=? ORDER BY order_id",
+            Long.class,
+            recordId
+        );
+    }
+
+    public Record get(long id) {
+        var rows = db.queryForList("SELECT * FROM receiving_record WHERE id=?", id);
+        if (rows.isEmpty()) throw new BusinessException("收货记录不存在：" + id);
+        var head = rows.get(0);
+        var result = new ArrayList<Order>();
+        var shipped = new ArrayList<Long>();
+        for (long orderId : recordOrders(id)) {
+            var order = order(orderId);
+            var stock = received(orderId);
+            var lines = new LinkedHashMap<Long, List<Box>>();
+            var models = expected(orderId);
+            for (var entry : models.entrySet()) {
+                var e = entry.getValue();
+                var r = stock.get(entry.getKey());
+                boolean valid = matches(e, r);
+                lines
+                    .computeIfAbsent(e.detail().getId(), k -> new ArrayList<>())
+                    .add(
+                        new Box(
+                            valid ? r.id() : 0,
+                            e.no(),
+                            e.pairs(),
+                            valid ? r.actual() : 0,
+                            valid,
+                            valid ? r.reason() : null,
+                            valid ? r.at() : null,
+                            valid ? r.recordId() : null
+                        )
+                    );
+            }
+            var detailMap = orderDetails(orderId)
+                .stream()
+                .collect(Collectors.toMap(OrderRecordDetail::getId, d -> d));
+            // A missing packing line must never make an order appear complete.
+            var view = detailMap
+                .values()
+                .stream()
+                .sorted(Comparator.comparing(OrderRecordDetail::getId))
+                .map(d ->
+                    new Line(
+                        orderId + "-" + d.getId(),
+                        d.getDevelopmentNo(),
+                        d.getId(),
+                        null,
+                        lines.getOrDefault(d.getId(), List.of())
+                    )
+                )
+                .toList();
+            result.add(new Order(orderId, order.getOrderNo(), order.getCustomerName(), view));
+            if (shipped(orderId)) shipped.add(orderId);
+        }
+        return new Record(
+            id,
+            (String) head.get("record_no"),
+            (String) head.get("operator"),
+            time(head.get("finished_at")),
+            time(head.get("created_at")),
+            ((Number) head.get("received_box_count")).intValue(),
+            ((Number) head.get("received_pairs")).intValue(),
+            ((Number) head.get("short_box_count")).intValue(),
+            shipped,
+            result
+        );
+    }
+
+    private static LocalDateTime time(Object value) {
+        if (value instanceof LocalDateTime t) return t;
+        return value == null ? null : ((java.sql.Timestamp) value).toLocalDateTime();
+    }
+
+    public PageResponse<Record> list(
+        String keyword,
+        String status,
+        LocalDate start,
+        LocalDate end,
+        int page,
+        int size
+    ) {
+        if (start != null && end != null && start.isAfter(end)) throw new BusinessException(
+            "开始日期不能晚于结束日期"
+        );
+        String q = clean(keyword).toLowerCase(Locale.ROOT);
+        var records = db
+            .queryForList(
+                "SELECT id FROM receiving_record WHERE (? IS NULL OR finished_at>=?) AND (? IS NULL OR finished_at<?) ORDER BY finished_at DESC,id DESC",
+                Long.class,
+                start,
+                start == null ? null : start.atStartOfDay(),
+                end,
+                end == null ? null : end.plusDays(1).atStartOfDay()
+            )
+            .stream()
+            .map(this::get)
+            .filter(r -> clean(status).isEmpty() || status.equals(status(r)))
+            .filter(
+                r ->
+                    q.isEmpty() ||
+                    (
+                        r.recordNo() +
+                        " " +
+                        clean(r.operator()) +
+                        " " +
+                        r
+                            .orders()
+                            .stream()
+                            .map(
+                                o ->
+                                    o.orderNo() +
+                                    " " +
+                                    clean(o.customerName()) +
+                                    " " +
+                                    o
+                                        .lines()
+                                        .stream()
+                                        .map(Line::developmentNo)
+                                        .collect(Collectors.joining(" "))
+                            )
+                            .collect(Collectors.joining(" "))
+                    )
+                        .toLowerCase(Locale.ROOT)
+                        .contains(q)
+            )
+            .toList();
+        return page(records, page, size);
+    }
+
+    private static String status(Record r) {
+        return !r.orders().isEmpty() && r.shippedOrderIds().size() == r.orders().size()
+            ? "已完成"
+            : r.shippedOrderIds().isEmpty()
+              ? "待开单"
+              : "部分开单";
+    }
+
+    private static <T> PageResponse<T> page(List<T> rows, int page, int size) {
+        page = Math.max(1, page);
+        size = Math.max(1, Math.min(100, size));
+        int from = (int) Math.min((long) (page - 1) * size, rows.size());
+        var result = new PageResponse<T>();
+        result.setRecords(rows.subList(from, Math.min(from + size, rows.size())));
+        result.setTotal(rows.size());
+        result.setPage(page);
+        result.setSize(size);
+        return result;
+    }
+
+    @Transactional
+    public Record fill(long recordId, Fill request) {
+        lockOrders(List.of(request.orderId()));
+        if (!recordOrders(recordId).contains(request.orderId())) throw new BusinessException(
+            "订单不属于该收货记录"
+        );
+        if (hasShipping(request.orderId())) throw new BusinessException("订单已开出货单，不能再补满");
+        var e = expected(request.orderId()).get(key(request.cartonNo()));
+        var r = received(request.orderId()).get(key(request.cartonNo()));
+        if (e == null || !matches(e, r)) throw new BusinessException(
+            "只能补满已收货的箱子，请先处理缺箱或装箱数据变化"
+        );
+        db.update(
+            "UPDATE receiving_record_box SET actual_pairs=expected_pairs,short_reason=NULL WHERE id=?",
+            r.id()
+        );
+        db.update(
+            "UPDATE receiving_record SET received_pairs=(SELECT COALESCE(SUM(actual_pairs),0) FROM receiving_record_box WHERE record_id=? AND received=1),short_box_count=(SELECT COUNT(*) FROM receiving_record_box WHERE record_id=? AND received=1 AND actual_pairs<expected_pairs) WHERE id=?",
+            r.recordId(),
+            r.recordId(),
+            r.recordId()
+        );
+        return get(recordId);
+    }
+
+    @Transactional(readOnly = true)
+    public Draft draft(long recordId, List<Long> orderIds) {
+        validateShipping(recordId, orderIds, null);
+        var ds = orderIds
+            .stream()
+            .distinct()
+            .flatMap(id -> orderDetails(id).stream())
+            .toList();
+        return new Draft(
+            recordId,
+            get(recordId).recordNo(),
+            orderIds,
+            orderIds
+                .stream()
+                .distinct()
+                .map(id -> OrderRecordResponse.from(order(id)))
+                .toList(),
+            ds
+                .stream()
+                .map(d -> OrderRecordDetailResponse.from(d, List.of()))
+                .toList(),
+            orderIds
+                .stream()
+                .distinct()
+                .flatMap(id -> orderPacking(id).stream())
+                .map(OrderPackingDetailResponse::from)
+                .toList()
+        );
+    }
+
+    /** Called after acquiring the same order locks used by receiving and manual shipping. */
+    public void validateShipping(long recordId, List<Long> orderIds, List<OrderRecordDetail> selected) {
+        if (
+            orderIds == null || orderIds.stream().anyMatch(id -> id == null || id <= 0)
+        ) throw new BusinessException("收货订单选择不合法");
+        var ids = new HashSet<>(orderIds);
+        if (
+            ids.isEmpty() ||
+            ids.size() != orderIds.size() ||
+            !new HashSet<>(recordOrders(recordId)).containsAll(ids)
+        ) throw new BusinessException("请选择该收货记录中的订单");
+        get(recordId);
+        Set<Long> customerIds = new HashSet<>();
+        var expectedDetails = new HashSet<Long>();
+        for (long id : new TreeSet<>(ids)) {
+            customerIds.add(order(id).getCustomerId());
+            if (hasShipping(id)) throw new BusinessException(
+                "订单已有出货单，请刷新收货记录；部分开单请走手工流程"
+            );
+            var es = expected(id);
+            var rs = received(id);
+            var ds = orderDetails(id);
+            if (
+                es.isEmpty() ||
+                ds.isEmpty() ||
+                ds.stream().anyMatch(d ->
+                    es
+                        .values()
+                        .stream()
+                        .noneMatch(e -> e.detail().getId().equals(d.getId()))
+                )
+            ) throw new BusinessException("订单存在未匹配的装箱明细，不能整单开单");
+            for (var entry : es.entrySet()) {
+                var r = rs.get(entry.getKey());
+                if (
+                    !matches(entry.getValue(), r) || r.actual() != entry.getValue().pairs()
+                ) throw new BusinessException("订单尚有缺箱、未满箱或装箱变更，不能开单");
+            }
+            ds.forEach(d -> expectedDetails.add(d.getId()));
+        }
+        if (customerIds.size() > 1) throw new BusinessException("不同工厂客户的订单请分别开出货单");
+        if (
+            selected != null &&
+            !expectedDetails.equals(
+                selected.stream().map(OrderRecordDetail::getId).collect(Collectors.toSet())
+            )
+        ) throw new BusinessException("收货记录必须按订单整单开出货单，不能删减或增加明细");
+    }
+
+    public Long recordForTask(long taskId) {
+        var rows = db.queryForList(
+            "SELECT DISTINCT record_id FROM receiving_record_shipping_note WHERE shipping_note_task_id=?",
+            Long.class,
+            taskId
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public void link(long recordId, List<Long> orderIds, long taskId) {
+        for (long id : orderIds)
+            db.update(
+                "INSERT INTO receiving_record_shipping_note(record_id,order_id,shipping_note_task_id) VALUES(?,?,?)",
+                recordId,
+                id,
+                taskId
+            );
+        syncStatuses(orderIds);
+    }
+
+    public void unlink(long taskId) {
+        var ids = db.queryForList(
+            "SELECT order_id FROM receiving_record_shipping_note WHERE shipping_note_task_id=?",
+            Long.class,
+            taskId
+        );
+        db.update("DELETE FROM receiving_record_shipping_note WHERE shipping_note_task_id=?", taskId);
+        syncStatuses(ids);
+    }
+
+    private void syncStatuses(List<Long> orderIds) {
+        var affected = new HashSet<Long>();
+        for (long id : orderIds)
+            affected.addAll(
+                db.queryForList(
+                    "SELECT DISTINCT record_id FROM receiving_record_box WHERE order_id=?",
+                    Long.class,
+                    id
+                )
+            );
+        for (long id : affected) {
+            String status = status(get(id));
+            db.update(
+                "UPDATE receiving_record SET status=? WHERE id=?",
+                status.equals("已完成")
+                    ? "CLOSED"
+                    : status.equals("部分开单")
+                      ? "PARTIALLY_SHIPPED"
+                      : "RECEIVED",
+                id
+            );
+        }
+    }
+
+    public void checkManualShipping(List<OrderRecordDetail> ds) {
+        for (long id : ds.stream().map(OrderRecordDetail::getOrderId).distinct().toList())
+            if (
+                db.queryForObject(
+                    "SELECT COUNT(*) FROM receiving_record_shipping_note WHERE order_id=?",
+                    Long.class,
+                    id
+                ) > 0
+            ) throw new BusinessException("订单已从收货记录开单，请编辑原出货单，不能重复开单");
+    }
+
+    public Long taskForRequest(String requestId) {
+        if (clean(requestId).isEmpty()) return null;
+        var ids = db.queryForList(
+            "SELECT id FROM shipping_note_task WHERE request_id=?",
+            Long.class,
+            requestId
+        );
+        return ids.isEmpty() ? null : ids.get(0);
+    }
+
+    public PageResponse<MobileOrder> mobileOrders(String keyword, int page, int size) {
+        var all = orders.selectList(
+            new LambdaQueryWrapper<OrderRecord>()
+                .eq(OrderRecord::getSourceType, 1)
+                .and(!clean(keyword).isEmpty(), w ->
+                    w
+                        .like(OrderRecord::getOrderNo, clean(keyword))
+                        .or()
+                        .like(OrderRecord::getCustomerName, clean(keyword))
+                )
+                .orderByDesc(OrderRecord::getCreatedAt)
+                .orderByDesc(OrderRecord::getId)
+        );
+        var raw = page(all, page, size);
+        var result = new PageResponse<MobileOrder>();
+        result.setTotal(raw.getTotal());
+        result.setPage(raw.getPage());
+        result.setSize(raw.getSize());
+        result.setRecords(
+            raw
+                .getRecords()
+                .stream()
+                .map(o -> {
+                    var es = expected(o.getId());
+                    var rs = received(o.getId());
+                    var ds = orderDetails(o.getId());
+                    return new MobileOrder(
+                        o.getId(),
+                        clean(o.getOrderNo()),
+                        clean(o.getCustomerName()),
+                        ds
+                            .stream()
+                            .map(OrderRecordDetail::getDeliveryDate)
+                            .filter(Objects::nonNull)
+                            .min(LocalDate::compareTo)
+                            .map(LocalDate::toString)
+                            .orElse(""),
+                        ds
+                            .stream()
+                            .map(d ->
+                                new MobileLine(
+                                    o.getId() + "-" + d.getId(),
+                                    clean(d.getDevelopmentNo()),
+                                    LedgerDataService.quantity(d),
+                                    OrderRecordDetailResponse.from(d, List.of()).getSizeQuantities(),
+                                    es
+                                        .entrySet()
+                                        .stream()
+                                        .filter(e -> e.getValue().detail().getId().equals(d.getId()))
+                                        .map(e -> {
+                                            var r = rs.get(e.getKey());
+                                            boolean valid = matches(e.getValue(), r);
+                                            return new MobileBox(
+                                                e.getValue().no(),
+                                                e.getValue().pairs(),
+                                                valid ? r.actual() : e.getValue().pairs(),
+                                                valid ? clean(r.reason()) : "",
+                                                valid ? r.at().toString() : null
+                                            );
+                                        })
+                                        .toList()
+                                )
+                            )
+                            .toList()
+                    );
+                })
+                .toList()
+        );
+        return result;
+    }
+}

@@ -1385,6 +1385,9 @@ public class OrderServiceImpl implements OrderService {
 
         Long orderId = detail.getOrderId();
         OrderRecord sourceOrder = orderRecordMapper.selectForUpdate(orderId);
+        if (orderRecordMapper.countReceivingReferences(orderId) > 0) {
+            throw new BusinessException("订单已有收货记录，不能删除明细；请先核对收货与出货数据");
+        }
         if (sourceOrder != null && Integer.valueOf(3).equals(sourceOrder.getSourceType())) {
             throw new BusinessException("手工订单请通过订单编辑维护明细，已出货订单不能删除明细");
         }

@@ -395,7 +395,7 @@ function OrderBoxDetail({
               const short = box.received && box.actualPairs < box.expectedPairs;
               const state = !box.received ? "未收" : short ? "未满" : "满箱";
               return (
-                <div className="receiving-box-row" key={box.id}>
+                <div className="receiving-box-row" key={`${line.id}-${box.cartonNo}`}>
                   <strong>箱 {box.cartonNo}</strong>
                   <span>
                     {box.actualPairs} / {box.expectedPairs} 双

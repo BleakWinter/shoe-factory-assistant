@@ -15,7 +15,7 @@ export function RecordView({ record, mode }: RecordViewProps) {
           <div className="card">
             <div className="row">
               <strong>已生成收货记录</strong>
-              <Tag tone="blue">待开单</Tag>
+              <Tag tone="blue">{record.status}</Tag>
             </div>
             <div className="row">
               <span className="orderno">{record.no}</span>
@@ -53,7 +53,7 @@ export function RecordView({ record, mode }: RecordViewProps) {
         <div className="card">
           <div className="row">
             <span className="orderno">{record.no}</span>
-            <Tag tone="blue">待开单</Tag>
+            <Tag tone="blue">{record.status}</Tag>
           </div>
           <div className="meta">
             {record.time} · {record.boxCount} 箱 · {record.pairs} 双 · {record.orders.length} 个订单
@@ -119,7 +119,7 @@ export function RecordView({ record, mode }: RecordViewProps) {
 
       <div className="hintcard">
         {mode === "result"
-          ? "手机只到收货记录；到 PC 打开这张记录，挑可出的订单开出货单。未满箱补满或放行后再打印，其余订单留工厂仓库。"
+          ? "手机只到收货记录；到 PC 打开这张记录，挑可出的订单开出货单。未满箱补满后再打印，其余订单留工厂仓库。"
           : "PC 按订单状态挑可出：已齐套的可以直接开出货单；未满或缺箱的留仓/先处理，其余订单不打印。"}
       </div>
     </>

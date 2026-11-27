@@ -1,0 +1,214 @@
+// Run against ReceivingIntegrationServer with a fresh receiving-test database.
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
+const mobileUrl = process.env.MOBILE_URL || "http://127.0.0.1:15174";
+const webUrl = process.env.WEB_URL || "http://127.0.0.1:15173";
+const output = process.env.E2E_OUTPUT || join(tmpdir(), "shoe-receiving-e2e");
+await mkdir(output, { recursive: true });
+const browser = await chromium.launch({
+  headless: true,
+  ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
+});
+const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
+const pc = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+const errors = [];
+for (const page of [mobile, pc]) page.on("pageerror", (error) => errors.push(error.message));
+const api = async (path) => {
+  const response = await pc.request.get(`${webUrl}/api${path}`);
+  const body = await response.json();
+  assert.equal(body.success, true, body.message);
+  return body.data;
+};
+const hasText = async (page, text) => {
+  await page.getByText(text, { exact: true }).first().waitFor();
+};
+async function receiveBox(orderNo, carton, actual) {
+  await mobile.getByPlaceholder("输入箱号或订单号").fill(orderNo);
+  await mobile
+    .locator(".boxgrid button")
+    .filter({ hasText: new RegExp(`^${carton}`) })
+    .click();
+  const dialog = mobile.getByRole("dialog");
+  if (actual !== undefined) {
+    await dialog.getByRole("spinbutton", { name: "实收双数" }).fill(String(actual));
+    await dialog.getByRole("button", { name: "缺码", exact: true }).click();
+  }
+  await dialog.getByRole("button", { name: "确认已收", exact: true }).click();
+}
+async function finishReceipt() {
+  const response = mobile.waitForResponse(
+    (r) => r.url().endsWith("/api/receiving-records") && r.request().method() === "POST",
+  );
+  await mobile.getByRole("button", { name: "结束收货", exact: true }).click();
+  const body = await (await response).json();
+  assert.equal(body.success, true, body.message);
+  await hasText(mobile, "已生成收货记录");
+  return body.data;
+}
+try {
+  let ready = false;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      const response = await pc.request.get(`${webUrl}/api/receiving-records`, { timeout: 1000 });
+      if (response.ok() && (await response.json()).success) { ready = true; break; }
+    } catch { /* The isolated backend may still be starting. */ }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  assert.equal(ready, true, "isolated backend must be ready");
+  await mobile.goto(mobileUrl);
+  await hasText(mobile, "26251");
+  assert.equal(
+    (await api("/receiving-records")).total,
+    0,
+    "start with an isolated, fresh test database",
+  );
+  await mobile.getByRole("button", { name: "收货", exact: true }).click();
+  await receiveBox("26251", "001");
+  await receiveBox("26251", "002", 7);
+  await receiveBox("26240", "001");
+  await mobile.reload();
+  await hasText(mobile, "26251");
+  await mobile
+    .getByRole("button", { name: /收货/ })
+    .filter({ has: mobile.locator(".badge") })
+    .click();
+  await mobile.locator(".sessionbar").waitFor();
+  assert.match(await mobile.locator(".sessionbar").innerText(), /本次已收 3 箱/);
+  const first = await finishReceipt();
+  assert.equal(first.receivedBoxCount, 3);
+  assert.equal(first.receivedPairs, 27);
+  assert.equal(first.shortBoxCount, 1);
+  assert.equal(
+    await mobile.evaluate(() => localStorage.getItem("shoe-factory-receiving-draft-v1")),
+    null,
+  );
+  await mobile.screenshot({ path: `${output}/mobile-receipt.png`, fullPage: true });
+  await mobile.reload();
+  await hasText(mobile, "26251");
+  await mobile.getByRole("button", { name: "收货", exact: true }).click();
+  assert.equal(
+    await mobile.locator(".sessionbar").count(),
+    0,
+    "refresh must not revive a submitted session",
+  );
+  assert.equal((await api("/receiving-records")).total, 1);
+  await receiveBox("26251", "003");
+  const second = await finishReceipt();
+  assert.equal(second.receivedBoxCount, 1);
+  console.log("PASS mobile receipt, pending draft recovery, refresh safety and split receipts");
+
+  await pc.goto(`${webUrl}/receiving-records/${first.id}`);
+  const row = pc.locator(".ant-table-row").filter({ hasText: "26251" });
+  await row.waitFor();
+  assert.equal(await row.getByRole("checkbox").isDisabled(), true);
+  assert.match(await row.innerText(), /未满/);
+  await row.locator(".ant-table-row-expand-icon").click();
+  await pc
+    .locator(".receiving-box-row")
+    .filter({ hasText: "箱 002" })
+    .getByRole("button", { name: "标记补满" })
+    .click();
+  const fill = pc.waitForResponse(
+    (r) => r.url().endsWith("/boxes/fill") && r.request().method() === "PUT",
+  );
+  await pc
+    .locator(".ant-modal-confirm")
+    .getByRole("button", { name: "标记补满", exact: true })
+    .click();
+  assert.equal((await (await fill).json()).success, true);
+  await row.getByText("已齐套", { exact: true }).waitFor();
+  await row.getByRole("checkbox").check();
+  await pc
+    .locator(".receiving-action-bar")
+    .getByRole("button", { name: /开出货单/ })
+    .click();
+  const editor = pc.locator(".ant-modal-content").filter({ hasText: "从收货记录开出货单" });
+  await editor.waitFor();
+  assert.equal(await editor.locator(".print-transfer-panel:visible .ant-table-row").count(), 2);
+  assert.equal(await editor.getByRole("checkbox").count(), 0);
+  assert.equal(
+    await editor.getByText("A104", { exact: true }).count(),
+    0,
+    "same-number part 2 must not enter the shipment",
+  );
+  await pc.screenshot({ path: `${output}/pc-shipping-draft.png`, fullPage: true });
+  const save = pc.waitForResponse(
+    (r) => r.url().endsWith("/api/shipping-note-tasks") && r.request().method() === "POST",
+  );
+  await editor.getByRole("button", { name: "保存任务", exact: true }).click();
+  const saved = await (await save).json();
+  assert.equal(saved.success, true, saved.message);
+  await pc.waitForURL(`**/receiving-records/${first.id}`);
+  await hasText(pc, "部分开单");
+  assert.deepEqual((await api(`/receiving-records/${first.id}`)).shippedOrderIds, [1]);
+  assert.deepEqual((await api(`/receiving-records/${second.id}`)).shippedOrderIds, [1]);
+  await pc.screenshot({ path: `${output}/pc-partially-shipped.png`, fullPage: true });
+  await mobile.reload();
+  await hasText(mobile, "26251");
+  await mobile.getByRole("button", { name: "记录", exact: true }).click();
+  await mobile.locator(".record-summary").first().waitFor();
+  await hasText(mobile, "部分开单");
+  assert.equal(
+    await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    true,
+    "390px mobile must not overflow",
+  );
+  console.log(
+    "PASS PC fill, whole-order editor, part isolation and mobile/PC shared shipping status",
+  );
+
+  await pc.goto(`${webUrl}/tasks/shipping-note`);
+  const task = pc.locator(".ant-table-row").filter({ hasText: "26251" });
+  await task.getByRole("button", { name: /编\s*辑/ }).click();
+  const edit = pc.locator(".ant-modal-content").filter({ hasText: "编辑出货单：" });
+  await edit.waitFor();
+  assert.equal(await edit.locator(".print-transfer-actions:visible").count(), 0);
+  await edit.getByRole("button", { name: /取\s*消/ }).click();
+  await task.getByRole("button", { name: /删\s*除/ }).click();
+  const deletion = pc.waitForResponse(
+    (r) =>
+      r.url().endsWith(`/api/shipping-note-tasks/${saved.data.id}`) &&
+      r.request().method() === "DELETE",
+  );
+  await pc
+    .locator(".ant-modal-confirm")
+    .getByRole("button", { name: "确认删除", exact: true })
+    .click();
+  assert.equal((await (await deletion).json()).success, true);
+  assert.deepEqual((await api(`/receiving-records/${first.id}`)).shippedOrderIds, []);
+  await pc.goto(`${webUrl}/receiving-records/${first.id}`);
+  await pc
+    .locator(".ant-table-row")
+    .filter({ hasText: "26251" })
+    .getByText("已齐套", { exact: true })
+    .waitFor();
+  console.log("PASS delete shipment restores orders to ready state");
+
+  await pc.getByRole("button", { name: /手工开出货单/ }).click();
+  await pc.getByRole("button", { name: /新建出货单/ }).click();
+  const manual = pc.locator(".ant-modal-content").filter({ hasText: "新建出货单" });
+  await manual.waitFor();
+  assert.equal(await manual.locator(".print-transfer-actions:visible").count(), 1);
+  await manual.getByRole("button", { name: /取\s*消/ }).click();
+  await mobile.getByRole("button", { name: "收货", exact: true }).click();
+  await receiveBox("26251", "004");
+  await mobile.getByRole("button", { name: "更多", exact: true }).click();
+  mobile.once("dialog", (dialog) => dialog.accept());
+  await mobile.getByRole("button", { name: "放弃草稿", exact: true }).click();
+  await mobile.getByRole("button", { name: "收货", exact: true }).click();
+  assert.equal(await mobile.locator(".sessionbar").count(), 0);
+  assert.equal((await api("/receiving-records")).total, 2);
+  assert.deepEqual(errors, []);
+  console.log("PASS original manual editor remains available; no browser runtime errors");
+} catch (error) {
+  await mobile.screenshot({ path: `${output}/mobile-failure.png`, fullPage: true });
+  await pc.screenshot({ path: `${output}/pc-failure.png`, fullPage: true });
+  console.error("MOBILE", await mobile.locator("body").innerText());
+  console.error("PC", await pc.locator("body").innerText());
+  throw error;
+} finally {
+  await browser.close();
+}

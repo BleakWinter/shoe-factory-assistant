@@ -87,7 +87,7 @@ export function RecordsPage({
               >
                 <div className="row">
                   <span className="orderno">{record.no}</span>
-                  <Tag tone="blue">待开单</Tag>
+                  <Tag tone="blue">{record.status}</Tag>
                 </div>
                 <div className="meta">
                   {record.time} · {record.boxCount} 箱 · {record.pairs} 双 ·{" "}

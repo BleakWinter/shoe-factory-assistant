@@ -33,6 +33,8 @@ export interface Order {
 }
 
 export interface SessionBox {
+  actualPairs: number;
+  shortReason: string;
   orderId: number;
   boxNo: string;
 }
@@ -63,13 +65,15 @@ export interface RecordOrder {
   missingBoxes: number;
   shortBoxes: number;
   complete: boolean;
+  shipped?: boolean;
   lines: RecordLine[];
 }
 
 export interface ReceivingRecord {
   id: string;
   no: string;
-  status: "待开单";
+  status: "待开单" | "部分开单" | "已完成";
+  shippedOrderIds?: number[];
   time: string;
   boxCount: number;
   pairs: number;
@@ -78,10 +82,4 @@ export interface ReceivingRecord {
   shortOrders: number;
   missingOrders: number;
   orders: RecordOrder[];
-}
-
-export interface DemoState {
-  orders: Order[];
-  records: ReceivingRecord[];
-  session: SessionBox[];
 }

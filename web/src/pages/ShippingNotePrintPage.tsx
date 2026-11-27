@@ -1,3 +1,4 @@
+import { newRequestId } from "../utils/requestId";
 import {
   ArrowLeftOutlined,
   ArrowRightOutlined,
@@ -16,8 +17,7 @@ import type { Key, MouseEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { batchRecordPrintProcess, fetchOrderDetails, fetchOrderPackingDetails, fetchOrders } from "../api/orderApi";
 import {
-  fetchReceivingRecord,
-  markReceivingRecordOrdersShipped,
+  fetchReceivingShippingDraft,
 } from "../api/receivingRecordApi";
 import {
   createShippingNoteTask,
@@ -295,6 +295,8 @@ export default function ShippingNotePrintPage() {
   const [recordSource, setRecordSource] = useState<{
     recordId: number;
     recordNo: string;
+    orderIds: number[];
+    requestId: string;
   } | null>(null);
   const [taskForm] = Form.useForm<ShippingNoteTaskQueryParams>();
   const [tasks, setTasks] = useState<ShippingNoteTask[]>([]);
@@ -333,6 +335,8 @@ export default function ShippingNotePrintPage() {
   } | null>(null);
   const [taskActionLoadingId, setTaskActionLoadingId] = useState<number>();
   const [deletingTaskId, setDeletingTaskId] = useState<number>();
+
+  const receivingLocked = Boolean(recordSource || editTask?.receivingRecordId);
 
   const selectedOrder = useMemo(
     () => orders.find((order) => order.id === selectedOrderId),
@@ -465,7 +469,7 @@ export default function ShippingNotePrintPage() {
   }, [taskEditorOpen, generatedSummaryLoading, visibleOrders]);
 
   const loadDetails = useCallback(async () => {
-    if (!taskEditorOpen || !selectedOrderId) {
+    if (!taskEditorOpen || !selectedOrderId || receivingLocked) {
       setDetails([]);
       setPackingDetails([]);
       return;
@@ -488,7 +492,7 @@ export default function ShippingNotePrintPage() {
     } finally {
       setDetailLoading(false);
     }
-  }, [taskEditorOpen, message, selectedOrderId]);
+  }, [taskEditorOpen, message, selectedOrderId, receivingLocked]);
 
   useEffect(() => {
     void loadDetails();
@@ -520,40 +524,15 @@ export default function ShippingNotePrintPage() {
 
     void (async () => {
       try {
-        const [record, ordersPage] = await Promise.all([
-          fetchReceivingRecord(recordId),
-          fetchOrders({ page: 1, size: 100, sourceType: 1 }),
-        ]);
-        if (!record) {
-          message.error("收货记录不存在");
-          return;
-        }
-        const selectedOrders = orderIds
-          .map((orderId) =>
-            ordersPage.records.find(
-              (order) => order.id === orderId || order.partOrderIds?.includes(orderId),
-            ),
-          )
-          .filter((order): order is OrderRecord => Boolean(order));
-        if (selectedOrders.length === 0) {
-          message.warning("收货记录里的订单在订单列表中不存在");
-          return;
-        }
-
-        const itemGroups = await Promise.all(
-          selectedOrders.map(async (order) => {
-            const [orderDetails, orderPackingDetails] = await Promise.all([
-              fetchOrderDetails(order.id),
-              fetchOrderPackingDetails(order.id),
-            ]);
-            return orderDetails
-              .filter((detail) => hasMatchingPackingDetails(detail, orderPackingDetails))
-              .map((detail) =>
-                buildShippingItemFromOrderDetail(detail, order, orderPackingDetails),
-              );
-          }),
+        const draft = await fetchReceivingShippingDraft(recordId, orderIds);
+        const selectedOrders = draft.orders;
+        const items = draft.details.map((detail) =>
+          buildShippingItemFromOrderDetail(
+            detail,
+            selectedOrders.find((order) => order.id === detail.orderId),
+            draft.packingDetails,
+          ),
         );
-        const items = itemGroups.flat();
         if (items.length === 0) {
           message.warning("选中的订单没有可开单的明细");
           return;
@@ -573,8 +552,10 @@ export default function ShippingNotePrintPage() {
         setHideGeneratedShippingNotes(false);
         setGeneratedSummary(emptyGeneratedSummary);
         setRecordSource({
-          recordId: record.id,
-          recordNo: record.recordNo,
+          recordId: draft.recordId,
+          recordNo: draft.recordNo,
+          orderIds: draft.orderIds,
+          requestId: newRequestId(),
         });
         setTaskEditorOpen(true);
         setSearchParams({}, { replace: true });
@@ -665,6 +646,7 @@ export default function ShippingNotePrintPage() {
   );
 
   const addPrintItems = (items: OrderRecordDetail[]) => {
+    if (receivingLocked) return;
     const eligibleItems = items.filter(hasMatchedPacking);
     const blockedCount = items.length - eligibleItems.length;
     if (blockedCount > 0) {
@@ -694,6 +676,7 @@ export default function ShippingNotePrintPage() {
   };
 
   const removePrintItems = () => {
+    if (receivingLocked) return;
     const selectedSet = new Set(selectedPrintIds);
     setPrintItems((current) => current.filter((item) => !selectedSet.has(item.sourceDetailId)));
     setSelectedPrintIds([]);
@@ -711,6 +694,7 @@ export default function ShippingNotePrintPage() {
     setSaving(true);
     try {
       const payload = {
+        ...(recordSource ? { receivingRecordId: recordSource.recordId, receivingOrderIds: recordSource.orderIds, requestId: recordSource.requestId } : {}),
         recipientName,
         shippingDate,
         items: printItems.map((item) => ({
@@ -719,25 +703,10 @@ export default function ShippingNotePrintPage() {
         })),
       };
       const source = recordSource;
-      let savedTask: ShippingNoteTask | null = null;
       if (editTask) {
-        savedTask = await updateShippingNoteTask(editTask.id, payload);
+        await updateShippingNoteTask(editTask.id, payload);
       } else {
-        savedTask = await createShippingNoteTask(payload);
-      }
-      if (source && savedTask && !editTask) {
-        const shippedOrderIds = Array.from(
-          new Set(
-            printItems
-              .map((item) => item.orderId)
-              .filter((orderId): orderId is number => typeof orderId === "number"),
-          ),
-        );
-        try {
-          await markReceivingRecordOrdersShipped(source.recordId, shippedOrderIds);
-        } catch {
-          message.warning("出货单已保存，但收货记录开单状态更新失败");
-        }
+        await createShippingNoteTask(payload);
       }
       message.success(editTask ? "出货单已更新" : "出货单任务已保存");
       resetTaskEditor();
@@ -1145,8 +1114,9 @@ export default function ShippingNotePrintPage() {
             />
           </Space>
         </div>
-        <div className="print-transfer-layout">
-          <div className="page-panel print-transfer-panel">
+        {receivingLocked ? <Typography.Paragraph type="secondary">收货记录按整单开出货单，明细不可拆改；如需重新选择订单，请取消后返回收货记录。</Typography.Paragraph> : null}
+        <div className="print-transfer-layout" style={receivingLocked ? { gridTemplateColumns: "1fr" } : undefined}>
+          <div className="page-panel print-transfer-panel" style={receivingLocked ? { display: "none" } : undefined}>
             <div className="print-transfer-heading">
               <div className="print-transfer-heading-main">
                 <Typography.Title level={4}>订单明细</Typography.Title>
@@ -1211,7 +1181,7 @@ export default function ShippingNotePrintPage() {
             />
           </div>
 
-          <div className="print-transfer-actions">
+          <div className="print-transfer-actions" style={receivingLocked ? { display: "none" } : undefined}>
             <Button
               type="primary"
               icon={<ArrowRightOutlined />}
@@ -1241,7 +1211,7 @@ export default function ShippingNotePrintPage() {
               pagination={{ pageSize: 10, showSizeChanger: false }}
               scroll={{ x: 1040 }}
               className="data-table"
-              rowSelection={{
+              rowSelection={receivingLocked ? undefined : {
                 selectedRowKeys: selectedPrintIds,
                 onChange: setSelectedPrintIds,
               }}

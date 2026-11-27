@@ -60,7 +60,7 @@ export function getOrderStatus(
     return "已开单";
   }
   const stats = getOrderStats(order);
-  if (stats.missingBoxes > 0) {
+  if (stats.missingBoxes > 0 || !order.lines.length || order.lines.some((line) => !line.boxes.length)) {
     return "缺箱";
   }
   if (stats.shortBoxes > 0) {
@@ -70,22 +70,13 @@ export function getOrderStatus(
 }
 
 export function getRecordStats(record: ReceivingRecord) {
-  let receivedBoxCount = 0;
-  let receivedPairs = 0;
-  let shortBoxCount = 0;
-  for (const order of record.orders) {
-    const stats = getOrderStats(order);
-    receivedBoxCount += stats.receivedBoxes;
-    receivedPairs += stats.actualPairs;
-    shortBoxCount += stats.shortBoxes;
-  }
   const orderIds = new Set(record.orders.map((order) => order.orderId));
   const shippedOrderCount = record.shippedOrderIds.filter((id) => orderIds.has(id)).length;
   return {
     orderCount: record.orders.length,
-    receivedBoxCount,
-    receivedPairs,
-    shortBoxCount,
+    receivedBoxCount: record.receivedBoxCount,
+    receivedPairs: record.receivedPairs,
+    shortBoxCount: record.shortBoxCount,
     shippedOrderCount,
   };
 }

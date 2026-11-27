@@ -5,6 +5,8 @@
 CREATE TABLE IF NOT EXISTS `receiving_record` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键',
   `record_no` varchar(64) NOT NULL COMMENT '收货记录编号',
+  `request_id` varchar(64) DEFAULT NULL COMMENT '手机提交幂等号；旧记录可为空',
+  `request_hash` varchar(64) DEFAULT NULL COMMENT '提交内容摘要，防止幂等号复用',
   `status` varchar(32) NOT NULL DEFAULT 'DRAFT' COMMENT 'DRAFT=收货中, RECEIVED=已收货待开单, CLOSED=已完成',
   `order_count` int NOT NULL DEFAULT 0 COMMENT '涉及订单数',
   `received_box_count` int NOT NULL DEFAULT 0 COMMENT '本次实收箱数',
@@ -17,6 +19,7 @@ CREATE TABLE IF NOT EXISTS `receiving_record` (
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_receiving_record_no` (`record_no`),
+  UNIQUE KEY `uk_receiving_record_request` (`request_id`),
   KEY `idx_receiving_record_status_created` (`status`, `created_at`),
   KEY `idx_receiving_record_created_at` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='收货记录主表';
@@ -54,5 +57,6 @@ CREATE TABLE IF NOT EXISTS `receiving_record_shipping_note` (
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_receiving_record_shipping_note` (`record_id`, `order_id`, `shipping_note_task_id`),
+  UNIQUE KEY `uk_receiving_order_shipped` (`order_id`),
   KEY `idx_receiving_record_shipping_note_task` (`shipping_note_task_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='收货记录与出货单的可选关联；老逻辑直接建单不写此表';

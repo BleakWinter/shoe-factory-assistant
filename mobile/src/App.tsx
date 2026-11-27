@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { newRequestId } from "./lib/requestId";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type {
   DetailSegment,
-  DemoState,
   Order,
   ReceiveSheetState,
   ReceivingRecord,
@@ -11,24 +11,19 @@ import type {
   Tab,
   View,
 } from "./types";
-import { createInitialOrders } from "./data/orders";
-import { buildReceivingRecord, findBox, findOrder, nowTime } from "./lib/orders";
+import { findBox, findOrder, nowTime } from "./lib/orders";
+import { applySession, loadWorkshop, submitReceipt } from "./api/workshop";
 import { PhoneShell } from "./components/PhoneShell";
 import { ReceiveSheet } from "./components/ReceiveSheet";
 import { RecordView } from "./components/RecordView";
-import {
-  MoreIcon,
-  OrdersIcon,
-  ReceivingIcon,
-  RecordsIcon,
-} from "./components/Icons";
+import { MoreIcon, OrdersIcon, ReceivingIcon, RecordsIcon } from "./components/Icons";
 import { OrdersPage } from "./pages/OrdersPage";
 import { OrderDetailPage } from "./pages/OrderDetailPage";
 import { ReceivingPage } from "./pages/ReceivingPage";
 import { RecordsPage } from "./pages/RecordsPage";
 import { MorePage } from "./pages/MorePage";
 
-const STORAGE_KEY = "shoe-factory-workshop-mobile-v1";
+const STORAGE_KEY = "shoe-factory-receiving-draft-v1";
 
 const TAB_TITLES: Record<Tab, string> = {
   orders: "订单",
@@ -37,34 +32,65 @@ const TAB_TITLES: Record<Tab, string> = {
   more: "更多",
 };
 
-function loadDemoState(): DemoState {
+function loadDraft(): { requestId: string; boxes: SessionBox[] } {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<DemoState>;
-      if (
-        Array.isArray(parsed.orders) &&
-        Array.isArray(parsed.records) &&
-        Array.isArray(parsed.session)
-      ) {
-        return {
-          orders: parsed.orders,
-          records: parsed.records,
-          session: parsed.session,
-        };
-      }
-    }
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+    if (
+      saved &&
+      typeof saved.requestId === "string" &&
+      Array.isArray(saved.boxes) &&
+      saved.boxes.every(
+        (box: SessionBox) =>
+          Number.isInteger(box.orderId) &&
+          typeof box.boxNo === "string" &&
+          Number.isInteger(box.actualPairs) &&
+          box.actualPairs >= 0 &&
+          typeof box.shortReason === "string",
+      )
+    )
+      return saved;
   } catch {
-    // fall through to a clean demo state
+    /* A malformed draft must not replace server data. */
   }
-  return { orders: createInitialOrders(), records: [], session: [] };
+  return { requestId: newRequestId(), boxes: [] };
 }
 
 export default function App() {
-  const [initialState] = useState(loadDemoState);
-  const [orders, setOrders] = useState<Order[]>(initialState.orders);
-  const [records, setRecords] = useState<ReceivingRecord[]>(initialState.records);
-  const [session, setSession] = useState<SessionBox[]>(initialState.session);
+  const [initialState] = useState(loadDraft);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [records, setRecords] = useState<ReceivingRecord[]>([]);
+  const [session, setSession] = useState<SessionBox[]>(initialState.boxes);
+  const [requestId, setRequestId] = useState(initialState.requestId);
+  const [operator, setOperator] = useState(() => {
+    try {
+      return localStorage.getItem("shoe-workshop-operator") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [loadError, setLoadError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const loadSequence = useRef(0);
+  const loadData = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    setLoading(true);
+    try {
+      const data = await loadWorkshop();
+      if (sequence !== loadSequence.current) return;
+      setOrders(applySession(data.orders, sessionRef.current));
+      setRecords(data.records);
+      setLoadError("");
+    } catch (error) {
+      if (sequence === loadSequence.current)
+        setLoadError(error instanceof Error ? error.message : "数据加载失败");
+    } finally {
+      if (sequence === loadSequence.current) setLoading(false);
+    }
+  }, []);
 
   const [tab, setTab] = useState<Tab>("orders");
   const [view, setView] = useState<View>({ kind: "list" });
@@ -80,11 +106,23 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ orders, records, session }));
+      if (session.length)
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ requestId, boxes: session }));
+      else localStorage.removeItem(STORAGE_KEY);
     } catch {
-      // local demo persistence is best-effort
+      setLoadError("本机无法保存收货草稿，请在关闭页面前完成提交");
     }
-  }, [orders, records, session]);
+  }, [session, requestId]);
+  useEffect(() => {
+    void loadData();
+  }, [tab, loadData]);
+  useEffect(() => {
+    const refresh = () => {
+      if (!submittingRef.current) void loadData();
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [loadData]);
 
   useEffect(() => {
     return () => window.clearTimeout(toastTimer.current);
@@ -155,9 +193,7 @@ export default function App() {
       return;
     }
     if (found.box.receivedAt) {
-      showToast(
-        `这箱已收：${found.box.receivedAt} · ${found.box.act}/${found.box.exp} 双`,
-      );
+      showToast(`这箱已收：${found.box.receivedAt} · ${found.box.act}/${found.box.exp} 双`);
       return;
     }
     setReceiveSheet({
@@ -202,7 +238,7 @@ export default function App() {
   };
 
   const confirmReceive = () => {
-    if (!receiveSheet) {
+    if (!receiveSheet || submittingRef.current) {
       return;
     }
     const found = findBox(orders, receiveSheet.orderId, receiveSheet.boxNo);
@@ -227,9 +263,7 @@ export default function App() {
               lines: order.lines.map((line) => ({
                 ...line,
                 boxes: line.boxes.map((box) =>
-                  box.no !== receiveSheet.boxNo
-                    ? box
-                    : { ...box, act, reason, receivedAt: time },
+                  box.no !== receiveSheet.boxNo ? box : { ...box, act, reason, receivedAt: time },
                 ),
               })),
             },
@@ -240,7 +274,15 @@ export default function App() {
         (item) => item.orderId === receiveSheet.orderId && item.boxNo === receiveSheet.boxNo,
       )
         ? current
-        : [...current, { orderId: receiveSheet.orderId, boxNo: receiveSheet.boxNo }],
+        : [
+            ...current,
+            {
+              orderId: receiveSheet.orderId,
+              boxNo: receiveSheet.boxNo,
+              actualPairs: act,
+              shortReason: reason,
+            },
+          ],
     );
     setReceiveSheet(null);
     showToast(
@@ -250,18 +292,34 @@ export default function App() {
     );
   };
 
-  const endReceiving = () => {
+  const endReceiving = async () => {
+    if (submittingRef.current) return;
     if (session.length === 0) {
       showToast("还没收货");
       return;
     }
-    const record = buildReceivingRecord(orders, session, records);
-    if (!record) {
-      showToast("还没收货");
-      return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const record = await submitReceipt(requestId, session, operator);
+      sessionRef.current = [];
+      setSession([]);
+      setRequestId(newRequestId());
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        /* Retrying the same request ID is safe. */
+      }
+      setRecords((current) => [record, ...current.filter((item) => item.id !== record.id)]);
+      setView({ kind: "receiveResult", recordId: record.id });
+      await loadData();
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "收货提交失败，草稿已保留");
+      showToast("提交失败，草稿已保留，请重试");
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-    setRecords((current) => [record, ...current]);
-    setView({ kind: "receiveResult", recordId: record.id });
   };
 
   const finishReceiving = () => {
@@ -281,29 +339,6 @@ export default function App() {
     setTab("records");
     setRecordSegment("records");
     setView({ kind: "recordDetail", recordId });
-  };
-
-  const resetDemo = () => {
-    if (!window.confirm("恢复初始演示数据？本机收货记录会被清空。")) {
-      return;
-    }
-    try {
-      localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // ignore storage failures
-    }
-    setOrders(createInitialOrders());
-    setRecords([]);
-    setSession([]);
-    setTab("orders");
-    setView({ kind: "list" });
-    setOrderQuery("");
-    setReceiveQuery("");
-    setDetailSegment("styles");
-    setExpandedLine(null);
-    setRecordSegment("records");
-    setReceiveSheet(null);
-    showToast("已恢复初始数据");
   };
 
   const title =
@@ -380,7 +415,33 @@ export default function App() {
       />
     );
   } else {
-    page = <MorePage onReset={resetDemo} />;
+    page = (
+      <MorePage
+        draftCount={session.length}
+        onClearDraft={() => {
+          if (
+            submittingRef.current ||
+            !window.confirm("放弃本次收货草稿？未提交的箱子可重新收货。")
+          )
+            return;
+          sessionRef.current = [];
+          setSession([]);
+          setRequestId(newRequestId());
+          setReceiveSheet(null);
+          void loadData();
+        }}
+        onRefresh={() => void loadData()}
+        operator={operator}
+        onOperatorChange={(value) => {
+          setOperator(value);
+          try {
+            localStorage.setItem("shoe-workshop-operator", value);
+          } catch {
+            showToast("收货人仅在本次会话生效");
+          }
+        }}
+      />
+    );
   }
 
   const footer =
@@ -401,11 +462,11 @@ export default function App() {
         {tab === "receiving" && session.length > 0 ? (
           <div className="sessionbar">
             <span>
-              本次已收 {session.length} 箱 ·{" "}
-              {new Set(session.map((item) => item.orderId)).size} 个订单
+              本次已收 {session.length} 箱 · {new Set(session.map((item) => item.orderId)).size}{" "}
+              个订单
             </span>
-            <button type="button" onClick={endReceiving}>
-              结束收货
+            <button type="button" disabled={submitting} onClick={() => void endReceiving()}>
+              {submitting ? "提交中…" : "结束收货"}
             </button>
           </div>
         ) : null}
@@ -438,7 +499,23 @@ export default function App() {
       toast={toast}
       scrollKey={scrollKey}
     >
-      {page}
+      {loadError ? (
+        <div className="card">
+          <div role="alert" className="meta red">
+            {loadError}
+          </div>
+          <button className="btn sm" onClick={() => void loadData()}>
+            重新加载
+          </button>
+        </div>
+      ) : null}
+      {loading && !orders.length ? (
+        <div className="empty" role="status">
+          正在加载订单…
+        </div>
+      ) : (
+        page
+      )}
     </PhoneShell>
   );
 }
