@@ -6,6 +6,7 @@ import {
   FileDoneOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  SendOutlined,
   SettingOutlined,
   ShoppingCartOutlined,
   TableOutlined,
@@ -31,6 +32,20 @@ interface NavLeafItem {
 const navLeafItems: NavLeafItem[] = [
   { path: "/orders", label: "订单列表", icon: <TableOutlined /> },
   { path: "/statistics", label: "数据统计", icon: <BarChartOutlined /> },
+  {
+    path: "/receiving-records",
+    label: "收货记录",
+    icon: <FileDoneOutlined />,
+    parentKey: "shipping-center",
+    parentLabel: "出货管理",
+  },
+  {
+    path: "/tasks/shipping-note",
+    label: "出货单",
+    icon: <FileDoneOutlined />,
+    parentKey: "shipping-center",
+    parentLabel: "出货管理",
+  },
   {
     path: "/workshop/piecework",
     label: "员工计件",
@@ -83,13 +98,6 @@ const navLeafItems: NavLeafItem[] = [
   {
     path: "/tasks/inner-box-label",
     label: "打印内盒贴标",
-    icon: <FileDoneOutlined />,
-    parentKey: "print-center",
-    parentLabel: "打印中心",
-  },
-  {
-    path: "/tasks/shipping-note",
-    label: "打印出货单",
     icon: <FileDoneOutlined />,
     parentKey: "print-center",
     parentLabel: "打印中心",
@@ -149,6 +157,15 @@ const menuItems: MenuProps["items"] = [
   { key: "/orders", label: "订单列表", icon: <TableOutlined /> },
   { key: "/statistics", label: "数据统计", icon: <BarChartOutlined /> },
   {
+    key: "shipping-center",
+    label: "出货管理",
+    icon: <SendOutlined />,
+    children: [
+      { key: "/receiving-records", label: "收货记录", icon: <FileDoneOutlined /> },
+      { key: "/tasks/shipping-note", label: "出货单", icon: <FileDoneOutlined /> },
+    ],
+  },
+  {
     key: "workshop-center",
     label: "工厂管理",
     icon: <TeamOutlined />,
@@ -175,7 +192,6 @@ const menuItems: MenuProps["items"] = [
       { key: "/tasks/order", label: "打印订单和装箱单" },
       { key: "/tasks/outer-carton-label", label: "打印外箱贴标" },
       { key: "/tasks/inner-box-label", label: "打印内盒贴标" },
-      { key: "/tasks/shipping-note", label: "打印出货单" },
     ],
   },
   {

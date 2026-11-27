@@ -1,0 +1,45 @@
+export interface ReceivingRecordBox {
+  id: number;
+  cartonNo: string;
+  expectedPairs: number;
+  actualPairs: number;
+  received: boolean;
+  shortReason?: string;
+}
+
+export interface ReceivingRecordLine {
+  id: string;
+  developmentNo: string;
+  orderDetailId?: number;
+  packingDetailId?: number;
+  boxes: ReceivingRecordBox[];
+}
+
+export interface ReceivingRecordOrder {
+  orderId: number;
+  orderNo: string;
+  customerName?: string;
+  lines: ReceivingRecordLine[];
+}
+
+export interface ReceivingRecord {
+  id: number;
+  recordNo: string;
+  operator?: string;
+  finishedAt?: string;
+  createdAt?: string;
+  shippedOrderIds: number[];
+  orders: ReceivingRecordOrder[];
+}
+
+export type ReceivingOrderStatus = "已齐套" | "未满" | "缺箱" | "已开单";
+export type ReceivingRecordStatus = "待开单" | "部分开单" | "已完成";
+
+export interface ReceivingRecordQueryParams {
+  keyword?: string;
+  status?: ReceivingRecordStatus | "";
+  startDate?: string;
+  endDate?: string;
+  page?: number;
+  size?: number;
+}

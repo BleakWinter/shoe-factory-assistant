@@ -6,6 +6,8 @@ import OrderDetailsRoute from "../pages/OrderDetailsRoute";
 import ManualOrderPage from "../pages/ManualOrderPage";
 import OrderWorkspacePage from "../pages/OrderWorkspacePage";
 import PackingOrderPage from "../pages/PackingOrderPage";
+import ReceivingRecordDetailPage from "../pages/ReceivingRecordDetailPage";
+import ReceivingRecordListPage from "../pages/ReceivingRecordListPage";
 import MonthlyReconciliationPage from "../pages/MonthlyReconciliationPage";
 import UnpricedStylesPage from "../pages/UnpricedStylesPage";
 import ShippingNotePrintPage from "../pages/ShippingNotePrintPage";
@@ -28,6 +30,8 @@ export const router = createBrowserRouter([
       { index: true, element: <Navigate to="/orders" replace /> },
       { path: "orders", element: <OrderWorkspacePage /> },
       { path: "statistics", element: <ShoeStatisticsPage /> },
+      { path: "receiving-records", element: <ReceivingRecordListPage /> },
+      { path: "receiving-records/:id", element: <ReceivingRecordDetailPage /> },
       { path: "workshop", element: <Navigate to="/workshop/piecework" replace /> },
       { path: "workshop/piecework", element: <WorkshopPreviewPage /> },
       { path: "workshop/progress", element: <WorkshopPreviewPage /> },

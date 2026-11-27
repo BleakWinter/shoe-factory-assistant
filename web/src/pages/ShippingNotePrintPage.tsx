@@ -11,9 +11,14 @@ import {
 } from "@ant-design/icons";
 import { App, Button, Cascader, Checkbox, Form, Input, Modal, Pagination, Popover, Select, Space, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Key, MouseEvent } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { batchRecordPrintProcess, fetchOrderDetails, fetchOrderPackingDetails, fetchOrders } from "../api/orderApi";
+import {
+  fetchReceivingRecord,
+  markReceivingRecordOrdersShipped,
+} from "../api/receivingRecordApi";
 import {
   createShippingNoteTask,
   deleteShippingNoteTask,
@@ -284,6 +289,13 @@ function applyShippingNotePrintSize() {
 
 export default function ShippingNotePrintPage() {
   const { message, modal } = App.useApp();
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const recordPrefillRef = useRef<string | null>(null);
+  const [recordSource, setRecordSource] = useState<{
+    recordId: number;
+    recordNo: string;
+  } | null>(null);
   const [taskForm] = Form.useForm<ShippingNoteTaskQueryParams>();
   const [tasks, setTasks] = useState<ShippingNoteTask[]>([]);
   const [taskLoading, setTaskLoading] = useState(false);
@@ -482,8 +494,99 @@ export default function ShippingNotePrintPage() {
     void loadDetails();
   }, [loadDetails]);
 
+  useEffect(() => {
+    const recordIdParam = searchParams.get("receivingRecordId");
+    const orderIdsParam = searchParams.get("orderIds") || "";
+    if (!recordIdParam) {
+      recordPrefillRef.current = null;
+      return;
+    }
+    const prefillKey = `${recordIdParam}:${orderIdsParam}`;
+    if (recordPrefillRef.current === prefillKey) {
+      return;
+    }
+    recordPrefillRef.current = prefillKey;
+
+    const recordId = Number(recordIdParam);
+    const orderIds = orderIdsParam
+      .split(",")
+      .map(Number)
+      .filter((id) => Number.isFinite(id) && id > 0);
+    if (!recordId || orderIds.length === 0) {
+      setSearchParams({}, { replace: true });
+      message.warning("缺少收货记录或订单参数");
+      return;
+    }
+
+    void (async () => {
+      try {
+        const [record, ordersPage] = await Promise.all([
+          fetchReceivingRecord(recordId),
+          fetchOrders({ page: 1, size: 100, sourceType: 1 }),
+        ]);
+        if (!record) {
+          message.error("收货记录不存在");
+          return;
+        }
+        const selectedOrders = orderIds
+          .map((orderId) =>
+            ordersPage.records.find(
+              (order) => order.id === orderId || order.partOrderIds?.includes(orderId),
+            ),
+          )
+          .filter((order): order is OrderRecord => Boolean(order));
+        if (selectedOrders.length === 0) {
+          message.warning("收货记录里的订单在订单列表中不存在");
+          return;
+        }
+
+        const itemGroups = await Promise.all(
+          selectedOrders.map(async (order) => {
+            const [orderDetails, orderPackingDetails] = await Promise.all([
+              fetchOrderDetails(order.id),
+              fetchOrderPackingDetails(order.id),
+            ]);
+            return orderDetails
+              .filter((detail) => hasMatchingPackingDetails(detail, orderPackingDetails))
+              .map((detail) =>
+                buildShippingItemFromOrderDetail(detail, order, orderPackingDetails),
+              );
+          }),
+        );
+        const items = itemGroups.flat();
+        if (items.length === 0) {
+          message.warning("选中的订单没有可开单的明细");
+          return;
+        }
+
+        setEditTask(null);
+        setRecipientName(defaultRecipient);
+        setShippingDate(todayText());
+        setOrders(selectedOrders);
+        setSelectedOrderId(selectedOrders[0]?.id);
+        setDetails([]);
+        setPackingDetails([]);
+        setSelectedDetailIds([]);
+        setSelectedPrintIds([]);
+        setPrintItems(items);
+        setDevelopmentNoPaths([]);
+        setHideGeneratedShippingNotes(false);
+        setGeneratedSummary(emptyGeneratedSummary);
+        setRecordSource({
+          recordId: record.id,
+          recordNo: record.recordNo,
+        });
+        setTaskEditorOpen(true);
+        setSearchParams({}, { replace: true });
+      } catch (error) {
+        message.error(error instanceof Error ? error.message : "收货记录开单加载失败");
+      }
+    })();
+  }, [message, searchParams, setSearchParams]);
+
   const openTaskEditor = (task: ShippingNoteTask | null = null) => {
     setEditTask(task);
+    setRecordSource(null);
     setRecipientName(task?.recipientName || defaultRecipient);
     setShippingDate(task?.shippingDate || todayText());
     setOrders([]);
@@ -510,6 +613,7 @@ export default function ShippingNotePrintPage() {
   const resetTaskEditor = () => {
     setTaskEditorOpen(false);
     setEditTask(null);
+    setRecordSource(null);
     setSelectedDetailIds([]);
     setSelectedPrintIds([]);
     setPrintItems([]);
@@ -614,13 +718,33 @@ export default function ShippingNotePrintPage() {
           orderId: item.orderId,
         })),
       };
+      const source = recordSource;
+      let savedTask: ShippingNoteTask | null = null;
       if (editTask) {
-        await updateShippingNoteTask(editTask.id, payload);
+        savedTask = await updateShippingNoteTask(editTask.id, payload);
       } else {
-        await createShippingNoteTask(payload);
+        savedTask = await createShippingNoteTask(payload);
+      }
+      if (source && savedTask && !editTask) {
+        const shippedOrderIds = Array.from(
+          new Set(
+            printItems
+              .map((item) => item.orderId)
+              .filter((orderId): orderId is number => typeof orderId === "number"),
+          ),
+        );
+        try {
+          await markReceivingRecordOrdersShipped(source.recordId, shippedOrderIds);
+        } catch {
+          message.warning("出货单已保存，但收货记录开单状态更新失败");
+        }
       }
       message.success(editTask ? "出货单已更新" : "出货单任务已保存");
       resetTaskEditor();
+      if (source && !editTask) {
+        navigate(`/receiving-records/${source.recordId}`);
+        return;
+      }
       await loadTasks(editTask ? page : 1, size);
     } catch (error) {
       message.error(error instanceof Error ? error.message : "出货单任务保存失败");
@@ -925,9 +1049,9 @@ export default function ShippingNotePrintPage() {
     <div className="workspace">
       <div className="toolbar-band">
         <div>
-          <Typography.Title level={3}>打印出货单</Typography.Title>
+          <Typography.Title level={3}>出货单管理</Typography.Title>
           <Typography.Text type="secondary">
-            保存每次出货单打印任务，可编辑出货明细并预览打印。
+            新建、编辑、预览和打印出货单；可从收货记录开单，也可手工选择明细。
           </Typography.Text>
         </div>
         <Space wrap>
@@ -985,7 +1109,13 @@ export default function ShippingNotePrintPage() {
 
       <Modal
         open={taskEditorOpen}
-        title={editTask ? `编辑出货单：${editTask.taskNo || editTask.printNo}` : "新建出货单"}
+        title={
+          editTask
+            ? `编辑出货单：${editTask.taskNo || editTask.printNo}`
+            : recordSource
+              ? `从收货记录开出货单：${recordSource.recordNo}`
+              : "新建出货单"
+        }
         onCancel={closeTaskEditor}
         closable={!saving}
         maskClosable={!saving}
