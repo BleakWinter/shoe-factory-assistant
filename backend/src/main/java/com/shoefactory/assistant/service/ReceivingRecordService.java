@@ -111,7 +111,15 @@ public class ReceivingRecordService {
                 .filter(d -> PackingDetailMatchUtil.isMatchingPackingDetail(d, pack))
                 .toList();
             if (matches.size() != 1) throw new BusinessException(
-                "订单 " + order(orderId).getOrderNo() + " 的装箱行无法唯一匹配订单明细，请先在 PC 修正"
+                "订单 " +
+                    order(orderId).getOrderNo() +
+                    " 的装箱行（箱 " +
+                    clean(pack.getCartonStart()) +
+                    "，款号 " +
+                    clean(pack.getCompanyStyleNo()) +
+                    "）" +
+                    (matches.isEmpty() ? "无法匹配订单明细" : "匹配到多条订单明细") +
+                    "，请先在 PC 修正"
             );
             var start = CARTON.matcher(clean(pack.getCartonStart()));
             var end = CARTON.matcher(
@@ -678,56 +686,66 @@ public class ReceivingRecordService {
         result.setTotal(raw.getTotal());
         result.setPage(raw.getPage());
         result.setSize(raw.getSize());
-        result.setRecords(
-            raw
-                .getRecords()
-                .stream()
-                .map(o -> {
-                    var es = expected(o.getId());
-                    var rs = received(o.getId());
-                    var ds = orderDetails(o.getId());
-                    return new MobileOrder(
-                        o.getId(),
-                        clean(o.getOrderNo()),
-                        clean(o.getCustomerName()),
-                        ds
-                            .stream()
-                            .map(OrderRecordDetail::getDeliveryDate)
-                            .filter(Objects::nonNull)
-                            .min(LocalDate::compareTo)
-                            .map(LocalDate::toString)
-                            .orElse(""),
-                        ds
-                            .stream()
-                            .map(d ->
-                                new MobileLine(
-                                    o.getId() + "-" + d.getId(),
-                                    clean(d.getDevelopmentNo()),
-                                    LedgerDataService.quantity(d),
-                                    OrderRecordDetailResponse.from(d, List.of()).getSizeQuantities(),
-                                    es
-                                        .entrySet()
-                                        .stream()
-                                        .filter(e -> e.getValue().detail().getId().equals(d.getId()))
-                                        .map(e -> {
-                                            var r = rs.get(e.getKey());
-                                            boolean valid = matches(e.getValue(), r);
-                                            return new MobileBox(
-                                                e.getValue().no(),
-                                                e.getValue().pairs(),
-                                                valid ? r.actual() : e.getValue().pairs(),
-                                                valid ? clean(r.reason()) : "",
-                                                valid ? r.at().toString() : null
-                                            );
-                                        })
-                                        .toList()
-                                )
-                            )
-                            .toList()
-                    );
-                })
-                .toList()
-        );
+        result.setRecords(raw.getRecords().stream().map(this::mobileOrder).toList());
         return result;
+    }
+
+    private MobileOrder mobileOrder(OrderRecord order) {
+        var lines = orderDetails(order.getId());
+        try {
+            return mobileOrder(order, lines, expected(order.getId()), received(order.getId()), null);
+        } catch (BusinessException ex) {
+            // Invalid business data belongs to this order; database failures must still propagate.
+            return mobileOrder(order, lines, Map.of(), Map.of(), ex.getMessage());
+        }
+    }
+
+    private MobileOrder mobileOrder(
+        OrderRecord order,
+        List<OrderRecordDetail> lines,
+        Map<String, Expected> expected,
+        Map<String, Received> received,
+        String receivingError
+    ) {
+        return new MobileOrder(
+            order.getId(),
+            clean(order.getOrderNo()),
+            clean(order.getCustomerName()),
+            lines
+                .stream()
+                .map(OrderRecordDetail::getDeliveryDate)
+                .filter(Objects::nonNull)
+                .min(LocalDate::compareTo)
+                .map(LocalDate::toString)
+                .orElse(""),
+            lines
+                .stream()
+                .map(detail ->
+                    new MobileLine(
+                        order.getId() + "-" + detail.getId(),
+                        clean(detail.getDevelopmentNo()),
+                        LedgerDataService.quantity(detail),
+                        OrderRecordDetailResponse.from(detail, List.of()).getSizeQuantities(),
+                        expected
+                            .entrySet()
+                            .stream()
+                            .filter(e -> e.getValue().detail().getId().equals(detail.getId()))
+                            .map(e -> {
+                                var r = received.get(e.getKey());
+                                boolean valid = matches(e.getValue(), r);
+                                return new MobileBox(
+                                    e.getValue().no(),
+                                    e.getValue().pairs(),
+                                    valid ? r.actual() : e.getValue().pairs(),
+                                    valid ? clean(r.reason()) : "",
+                                    valid ? r.at().toString() : null
+                                );
+                            })
+                            .toList()
+                    )
+                )
+                .toList(),
+            receivingError
+        );
     }
 }

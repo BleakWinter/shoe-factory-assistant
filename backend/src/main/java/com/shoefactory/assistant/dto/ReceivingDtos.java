@@ -80,5 +80,7 @@ public final class ReceivingDtos {
         List<MobileBox> boxes
     ) {}
 
-    public record MobileOrder(long id, String no, String customer, String due, List<MobileLine> lines) {}
+    public record MobileOrder(
+        long id, String no, String customer, String due, List<MobileLine> lines, String receivingError
+    ) {}
 }

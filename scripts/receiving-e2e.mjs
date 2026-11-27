@@ -60,6 +60,21 @@ try {
   assert.equal(ready, true, "isolated backend must be ready");
   await mobile.goto(mobileUrl);
   await hasText(mobile, "26251");
+  const invalidCard = mobile.locator(".card").filter({ hasText: "INVALID-PACKING" });
+  await invalidCard.getByText("待修正", { exact: true }).waitFor();
+  assert.match(await invalidCard.innerText(), /34600.*C300/);
+  await invalidCard.click();
+  assert.equal(
+    await mobile.getByRole("button", { name: "请先在 PC 修正装箱单" }).isDisabled(),
+    true,
+  );
+  await mobile.getByRole("button", { name: "订单", exact: true }).click();
+  await mobile.getByRole("button", { name: "收货", exact: true }).click();
+  await mobile.getByPlaceholder("输入箱号或订单号").fill("INVALID-PACKING");
+  await mobile.getByText("暂不能收货", { exact: true }).waitFor();
+  assert.equal(await mobile.locator(".boxgrid button").count(), 0);
+  await mobile.getByRole("button", { name: "订单", exact: true }).click();
+  console.log("PASS invalid order stays visible, isolated, and cannot be received");
   assert.equal(
     (await api("/receiving-records")).total,
     0,

@@ -16,7 +16,7 @@ export function findOrder(orders: Order[], orderId: number) {
 
 export function findBox(orders: Order[], orderId: number, boxNo: string) {
   const order = findOrder(orders, orderId);
-  if (!order) {
+  if (!order || order.receivingError) {
     return undefined;
   }
   for (const line of order.lines) {
@@ -94,6 +94,7 @@ export function orderStats(order: Order) {
 }
 
 export function orderStatus(order: Order, records: ReceivingRecord[]) {
+  if (order.receivingError) return "待修正";
   const stats = orderStats(order);
   if (stats.totalBoxes === 0) return "待装箱单";
   if (records.some((record) => record.shippedOrderIds?.includes(order.id))) return "已开单";
@@ -123,7 +124,7 @@ export function tagTone(text: string) {
   if (["待满箱", "收货中", "缺箱"].includes(text)) {
     return "dark";
   }
-  if (text === "未满") {
+  if (text === "未满" || text === "待修正") {
     return "red";
   }
   return "gray";

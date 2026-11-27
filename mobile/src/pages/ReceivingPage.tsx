@@ -27,17 +27,18 @@ export function ReceivingPage({
     }
     const orderMatches = orders.filter(
       (order) =>
-        order.no.toLowerCase().includes(keyword) ||
-        order.customer.toLowerCase().includes(keyword),
+        order.no.toLowerCase().includes(keyword) || order.customer.toLowerCase().includes(keyword),
     );
-    const boxMatches: Array<{ order: Order; line: Order["lines"][number]; box: Order["lines"][number]["boxes"][number] }> = [];
+    const boxMatches: Array<{
+      order: Order;
+      line: Order["lines"][number];
+      box: Order["lines"][number]["boxes"][number];
+    }> = [];
     orders.forEach((order) => {
+      if (order.receivingError) return;
       order.lines.forEach((line) => {
         line.boxes.forEach((box) => {
-          if (
-            box.no.toLowerCase().includes(keyword) ||
-            line.dev.toLowerCase().includes(keyword)
-          ) {
+          if (box.no.toLowerCase().includes(keyword) || line.dev.toLowerCase().includes(keyword)) {
             boxMatches.push({ order, line, box });
           }
         });
@@ -112,33 +113,45 @@ export function ReceivingPage({
                 {order.customer} · {order.lines.length} 款 · {stats.pairs} 双
               </span>
               <span className="meta">
-                收 {stats.receivedBoxes} / {stats.totalBoxes} 箱
+                {order.receivingError ? (
+                  "暂不能收货"
+                ) : (
+                  <>
+                    收 {stats.receivedBoxes} / {stats.totalBoxes} 箱
+                  </>
+                )}
               </span>
             </div>
-            <div className="boxgrid">
-              {order.lines.flatMap((line) =>
-                line.boxes.map((box) => {
-                  const received = Boolean(box.receivedAt);
-                  const short = box.act < box.exp;
-                  const className = `bch${received ? " on" : short ? " miss" : ""}${
-                    received && short ? " short" : ""
-                  }`;
-                  return (
-                    <button
-                      type="button"
-                      key={`${line.id}-${box.no}`}
-                      className={className}
-                      onClick={() => onOpenReceive(order.id, box.no)}
-                    >
-                      {box.no}
-                      <small>
-                        {box.act}/{box.exp}
-                      </small>
-                    </button>
-                  );
-                }),
-              )}
-            </div>
+            {order.receivingError ? (
+              <div className="order-issue" role="note">
+                {order.receivingError}
+              </div>
+            ) : (
+              <div className="boxgrid">
+                {order.lines.flatMap((line) =>
+                  line.boxes.map((box) => {
+                    const received = Boolean(box.receivedAt);
+                    const short = box.act < box.exp;
+                    const className = `bch${received ? " on" : short ? " miss" : ""}${
+                      received && short ? " short" : ""
+                    }`;
+                    return (
+                      <button
+                        type="button"
+                        key={`${line.id}-${box.no}`}
+                        className={className}
+                        onClick={() => onOpenReceive(order.id, box.no)}
+                      >
+                        {box.no}
+                        <small>
+                          {box.act}/{box.exp}
+                        </small>
+                      </button>
+                    );
+                  }),
+                )}
+              </div>
+            )}
           </div>
         );
       })}
@@ -152,13 +165,7 @@ export function ReceivingPage({
           {result.boxMatches.slice(0, 20).map(({ order, line, box }) => {
             const received = Boolean(box.receivedAt);
             const short = box.act < box.exp;
-            const statusText = received
-              ? short
-                ? "已收·未满"
-                : "已收"
-              : short
-                ? "未满"
-                : "未收";
+            const statusText = received ? (short ? "已收·未满" : "已收") : short ? "未满" : "未收";
             const tone = short ? "red" : received ? "green" : "gray";
             return (
               <div className="card" key={`${order.id}-${line.id}-${box.no}`}>

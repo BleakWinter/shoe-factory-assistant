@@ -29,6 +29,7 @@ export interface Order {
   no: string;
   customer: string;
   due: string;
+  receivingError?: string | null;
   lines: Line[];
 }
 

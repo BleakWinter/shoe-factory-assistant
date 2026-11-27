@@ -77,18 +77,30 @@ export function OrdersPage({
                   {order.customer} · {order.lines.length} 款 · <b>{stats.pairs} 双</b>
                 </span>
                 <span className="meta small">
-                  箱 收 {stats.receivedBoxes} / 共 {stats.totalBoxes}
+                  {order.receivingError ? (
+                    "暂不能收货"
+                  ) : (
+                    <>
+                      箱 收 {stats.receivedBoxes} / 共 {stats.totalBoxes}
+                    </>
+                  )}
                 </span>
               </div>
-              <div className="row">
-                <div className="prog">
-                  <span>交期 {order.due}</span>
-                  <span className="bar">
-                    <i style={{ width: `${progress}%` }} />
-                  </span>
-                  <span>{progress}%</span>
+              {order.receivingError ? (
+                <div className="order-issue" role="note">
+                  {order.receivingError}
                 </div>
-              </div>
+              ) : (
+                <div className="row">
+                  <div className="prog">
+                    <span>交期 {order.due}</span>
+                    <span className="bar">
+                      <i style={{ width: `${progress}%` }} />
+                    </span>
+                    <span>{progress}%</span>
+                  </div>
+                </div>
+              )}
             </div>
           );
         })

@@ -49,17 +49,24 @@ export function OrderDetailPage({
         <div className="row">
           <span className="orderno">{stats.pairs} 双</span>
           <span className="meta">
-            {order.lines.length} 款 · {stats.totalBoxes} 箱
+            {order.lines.length} 款
+            {order.receivingError ? " · 装箱待修正" : ` · ${stats.totalBoxes} 箱`}
           </span>
         </div>
-        <div className="prog">
-          <span className="bar">
-            <i style={{ width: `${progress}%` }} />
-          </span>
-          <span>
-            已收 {stats.receivedBoxes} / {stats.totalBoxes} 箱
-          </span>
-        </div>
+        {order.receivingError ? (
+          <div className="order-issue" role="note">
+            {order.receivingError}
+          </div>
+        ) : (
+          <div className="prog">
+            <span className="bar">
+              <i style={{ width: `${progress}%` }} />
+            </span>
+            <span>
+              已收 {stats.receivedBoxes} / {stats.totalBoxes} 箱
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="seg seg-three">
@@ -85,7 +92,9 @@ export function OrderDetailPage({
         ? order.lines.map((line) => {
             const stats = lineStats(line);
             const receiving = lineReceiving(line);
-            const label = lineReceiveLabel(line);
+            const label = order.receivingError
+              ? { text: "待修正", tone: "red" }
+              : lineReceiveLabel(line);
             const expanded = expandedLine === line.id;
             return (
               <div
@@ -110,11 +119,14 @@ export function OrderDetailPage({
                 </div>
                 <div className="row">
                   <span className="meta">
-                    {line.pairs} 双 · {stats.totalBoxes} 箱
+                    {line.pairs} 双
+                    {order.receivingError ? " · 装箱待修正" : ` · ${stats.totalBoxes} 箱`}
                   </span>
-                  <span className="meta">
-                    收 {receiving.receivedBoxes} / {receiving.totalBoxes} · 满 {stats.fullBoxes}
-                  </span>
+                  {!order.receivingError && (
+                    <span className="meta">
+                      收 {receiving.receivedBoxes} / {receiving.totalBoxes} · 满 {stats.fullBoxes}
+                    </span>
+                  )}
                 </div>
                 {expanded ? (
                   <div className="sizes">
@@ -131,7 +143,7 @@ export function OrderDetailPage({
           })
         : null}
 
-      {segment === "packing"
+      {segment === "packing" && !order.receivingError
         ? order.lines.map((line) => (
             <div className="card packing-card" key={line.id}>
               <div className="row packing-card-title">
@@ -206,8 +218,13 @@ export function OrderDetailPage({
       ) : null}
 
       {segment === "styles" || segment === "packing" ? (
-        <button type="button" className="btn block page-action" onClick={onGoReceiving}>
-          去收货页
+        <button
+          type="button"
+          className="btn block page-action"
+          onClick={onGoReceiving}
+          disabled={Boolean(order.receivingError)}
+        >
+          {order.receivingError ? "请先在 PC 修正装箱单" : "去收货页"}
         </button>
       ) : null}
     </>

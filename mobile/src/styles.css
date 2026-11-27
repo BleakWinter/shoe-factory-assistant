@@ -900,3 +900,11 @@ button:disabled {
     box-shadow: none;
   }
 }
+
+.order-issue {
+  margin-top: 8px;
+  color: #b42318;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}

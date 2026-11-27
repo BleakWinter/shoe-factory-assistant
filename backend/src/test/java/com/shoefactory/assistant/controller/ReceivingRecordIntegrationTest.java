@@ -309,6 +309,60 @@ class ReceivingRecordIntegrationTest {
     }
 
     @Test
+    void invalidOrderStaysVisibleWithoutBlockingHealthyOrdersOrAllowingReceipt() throws Exception {
+        var response = mvc.perform(get("/api/workshop/orders")).andExpect(status().isOk()).andReturn();
+        var page = json.readTree(response.getResponse().getContentAsByteArray()).path("data");
+        assertThat(page.path("total").asInt()).isEqualTo(4);
+        var byId = new HashMap<Long, JsonNode>();
+        page.path("records").forEach(item -> byId.put(item.path("id").asLong(), item));
+        var bad = byId.get(4L);
+        assertThat(bad.path("receivingError").asText()).contains("34600", "C300", "无法匹配");
+        assertThat(bad.path("lines").get(0).path("dev").asText()).isEqualTo("C300-05");
+        assertThat(bad.path("lines").get(0).path("boxes")).isEmpty();
+        assertThat(byId.get(1L).path("receivingError").isNull()).isTrue();
+        assertThat(byId.get(1L).path("lines").get(0).path("boxes")).hasSize(2);
+        // The first page may contain only the invalid order; it must retain its place and total.
+        var first = mvc.perform(get("/api/workshop/orders?page=1&size=1")).andExpect(status().isOk()).andReturn();
+        var firstPage = json.readTree(first.getResponse().getContentAsByteArray()).path("data");
+        assertThat(firstPage.path("total").asInt()).isEqualTo(4);
+        assertThat(firstPage.path("records").get(0).path("id").asLong()).isEqualTo(4);
+        postJson("/api/receiving-records", receipt("invalid-packing-01", List.of(box(4, "34600", 8, ""))), 400);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM receiving_record", Integer.class)).isZero();
+        // Repairing source data makes the same order available on the next read.
+        db.update("UPDATE order_packing_detail SET company_style_no='C300-05' WHERE id=141");
+        var repaired = receiving.mobileOrders("INVALID-PACKING", 1, 20).getRecords().get(0);
+        assertThat(repaired.receivingError()).isNull();
+        assertThat(repaired.lines().get(0).boxes()).hasSize(2);
+    }
+
+    @Test
+    void ambiguousPackingAndDuplicateCartonsAreReportedPerOrder() throws Exception {
+        db.update("UPDATE order_packing_detail SET company_style_no='C300-05' WHERE id=141");
+        db.update(
+            "INSERT INTO order_record_detail(id,order_id,development_no,carton_start,carton_end) VALUES(42,4,'C300-05','34600','34601')"
+        );
+        var ambiguous = receiving.mobileOrders("INVALID-PACKING", 1, 20).getRecords().get(0);
+        assertThat(ambiguous.receivingError()).contains("匹配到多条");
+        db.update("DELETE FROM order_record_detail WHERE id=42");
+        db.update(
+            "INSERT INTO order_packing_detail(id,order_id,company_style_no,total_pairs,carton_count,carton_start,carton_end) VALUES(142,4,'C300-05',8,1,'34600','34600')"
+        );
+        var duplicate = receiving.mobileOrders("INVALID-PACKING", 1, 20).getRecords().get(0);
+        assertThat(duplicate.receivingError()).contains("箱号重复");
+        assertThat(duplicate.lines().get(0).boxes()).isEmpty();
+    }
+
+    @Test
+    void databaseFailuresAreNotMaskedAsAnInvalidOrder() throws Exception {
+        db.execute("ALTER TABLE receiving_record_box RENAME TO receiving_record_box_unavailable");
+        try {
+            mvc.perform(get("/api/workshop/orders")).andExpect(status().isInternalServerError());
+        } finally {
+            db.execute("ALTER TABLE receiving_record_box_unavailable RENAME TO receiving_record_box");
+        }
+    }
+
+    @Test
     void optionalOrderFieldsAreSafeForMobileSearch() throws Exception {
         db.update("UPDATE order_record SET order_no=NULL,customer_name=NULL WHERE id=1");
         db.update("UPDATE order_record_detail SET development_no=NULL WHERE id=11");
