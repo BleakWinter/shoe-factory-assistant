@@ -34,6 +34,8 @@ mybatis-plus:
       id-type: auto
 
 app:
+  size-summary:
+    render-url: ${APP_SIZE_SUMMARY_RENDER_URL:http://data-service:8000/reports/size-summary/render}
   delivery-report:
     render-url: http://data-service:8000/reports/delivery/render
     enabled: false

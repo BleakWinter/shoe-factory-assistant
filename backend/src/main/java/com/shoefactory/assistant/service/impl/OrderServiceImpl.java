@@ -9,6 +9,8 @@ import com.shoefactory.assistant.dto.DevelopmentNoOptionResponse;
 import com.shoefactory.assistant.dto.OrderPackingDetailResponse;
 import com.shoefactory.assistant.dto.OrderRecordDetailResponse;
 import com.shoefactory.assistant.dto.OrderRecordResponse;
+import com.shoefactory.assistant.dto.OrderStyleResponse;
+import com.shoefactory.assistant.dto.OrderStyleSummaryResponse;
 import com.shoefactory.assistant.dto.OrderStatisticsResponse;
 import com.shoefactory.assistant.dto.OrderStatisticsResponse.DevelopmentNoOrderReference;
 import com.shoefactory.assistant.dto.OrderStatisticsResponse.DevelopmentNoStatisticNode;
@@ -55,6 +57,7 @@ import com.shoefactory.assistant.service.StyleConfigService;
 import com.shoefactory.assistant.util.DevelopmentNoUtil;
 import com.shoefactory.assistant.util.FileStorageUtil;
 import com.shoefactory.assistant.util.PackingDetailMatchUtil;
+import com.shoefactory.assistant.util.OrderSizeQuantities;
 import com.shoefactory.assistant.util.StoredFile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -304,6 +307,127 @@ public class OrderServiceImpl implements OrderService {
         return response;
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public PageResponse<OrderStyleSummaryResponse> listOrderStyles(
+            String orderNo, String developmentNos, String recognitionStatus,
+            Long customerId, String shipmentStatus, long page, long size
+    ) {
+        long safePage = Math.max(1, page);
+        long safeSize = Math.min(Math.max(1, size), 100);
+        List<OrderStyleSummaryResponse> summaries = loadOrderStyleSummaries(
+                orderNo, developmentNos, recognitionStatus, customerId, shipmentStatus);
+        int from = (int) Math.min((safePage - 1) * safeSize, summaries.size());
+        int to = (int) Math.min(from + safeSize, summaries.size());
+        PageResponse<OrderStyleSummaryResponse> result = new PageResponse<>();
+        result.setRecords(summaries.subList(from, to));
+        result.setTotal(summaries.size());
+        result.setPage(safePage);
+        result.setSize(safeSize);
+        return result;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public OrderStyleSummaryResponse getOrderStyle(
+            String key, String orderNo, Long customerId, String shipmentStatus
+    ) {
+        if (!hasText(key)) throw new BusinessException("请选择款号");
+        String normalizedKey = key.startsWith("UNNAMED:") ? key : styleListKey(key);
+        return loadOrderStyleSummaries(orderNo, key.startsWith("UNNAMED:") ? null : normalizedKey,
+                null, customerId, shipmentStatus).stream()
+                .filter(style -> style.key().equals(normalizedKey))
+                .findFirst().orElseThrow(() -> new BusinessException("该款号下暂无符合条件的订单"));
+    }
+
+    private List<OrderStyleSummaryResponse> loadOrderStyleSummaries(
+            String orderNo, String developmentNos, String recognitionStatus,
+            Long customerId, String shipmentStatus
+    ) {
+        String status = hasText(shipmentStatus) ? shipmentStatus.trim().toUpperCase(Locale.ROOT) : "ALL";
+        if (!List.of("ALL", "UNSHIPPED", "SHIPPED").contains(status)) {
+            throw new BusinessException("出货状态无效");
+        }
+        List<OrderRecord> orders = orderRecordMapper.selectList(new LambdaQueryWrapper<OrderRecord>()
+                .like(hasText(orderNo), OrderRecord::getOrderNo, orderNo)
+                .eq(customerId != null, OrderRecord::getCustomerId, customerId));
+        Map<Long, List<OrderRecordDetail>> details = loadDetailsByOrderId(orders);
+        Map<Long, List<OrderPackingDetail>> packing = loadPackingDetailsByOrderId(orders);
+        List<Long> detailIds = details.values().stream().flatMap(Collection::stream)
+                .map(OrderRecordDetail::getId).filter(id -> id != null).toList();
+        // 出货按来源明细记录；重复关联只计一次，不能冲抵同款其他未出货明细。
+        Set<Long> shippedIds = detailIds.isEmpty() ? Set.of() : shippingNoteTaskItemMapper.selectList(
+                        new LambdaQueryWrapper<ShippingNoteTaskItem>()
+                                .in(ShippingNoteTaskItem::getSourceDetailId, detailIds))
+                .stream().map(ShippingNoteTaskItem::getSourceDetailId).collect(Collectors.toSet());
+        List<String> selectedStyles = splitDevelopmentNos(developmentNos);
+        List<RecognitionFilter> recognitionFilters = parseRecognitionFilters(recognitionStatus);
+        List<OrderStyleResponse> rows = new ArrayList<>();
+        for (OrderGroup group : groupOrders(orders)) {
+            OrderRecordResponse order = buildOrderGroupResponse(group.parts(), details, packing);
+            if (!matchesRecognitionFilters(order, recognitionFilters)) continue;
+            for (int partIndex = 0; partIndex < group.parts().size(); partIndex++) {
+                OrderRecord part = group.parts().get(partIndex);
+                int partNo = partIndex + 1;
+                List<OrderRecordDetail> partDetails = details.getOrDefault(part.getId(), List.of());
+                for (OrderRecordDetail detail : partDetails) {
+                    String style = styleListKey(detail.getDevelopmentNo());
+                    if (!matchesDevelopmentNos(List.of(style), selectedStyles)) continue;
+                    int quantity = LedgerDataService.quantity(detail);
+                    int shipped = shippedIds.contains(detail.getId()) ? quantity : 0;
+                    int remaining = Math.max(0, quantity - shipped);
+                    String rowStatus = shippedIds.contains(detail.getId()) ? "SHIPPED" : "UNSHIPPED";
+                    String imageUrl = hasText(detail.getStyleImagePath())
+                            ? "/api/orders/details/" + detail.getId() + "/image" : null;
+                    Map<String, Integer> sizeQuantities = Map.of();
+                    String sizeQuantitiesError = null;
+                    if (hasText(detail.getSizeQuantitiesJson())) {
+                        try {
+                            sizeQuantities = OrderSizeQuantities.totalPairs(detail, order.getOrderNo());
+                        } catch (BusinessException error) {
+                            sizeQuantitiesError = error.getMessage();
+                        }
+                    }
+                    rows.add(new OrderStyleResponse("DETAIL:" + detail.getId(), order, detail.getId(),
+                            partNo, detail.getLineNo() != null ? detail.getLineNo() : detail.getRowIndex(),
+                            style, imageUrl, quantity, shipped, remaining, detail.getCartonCount(), rowStatus,
+                            !sizeQuantities.isEmpty(), sizeQuantities, sizeQuantitiesError));
+                }
+            }
+        }
+        rows.removeIf(row -> "SHIPPED".equals(status) && !"SHIPPED".equals(row.shipmentStatus())
+                || "UNSHIPPED".equals(status) && "SHIPPED".equals(row.shipmentStatus()));
+        rows.sort(Comparator.comparing((OrderStyleResponse row) -> row.order().getCreatedAt(),
+                        Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(row -> row.order().getId(), Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparingInt(OrderStyleResponse::partNo)
+                .thenComparing(OrderStyleResponse::lineNo, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(OrderStyleResponse::detailId, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(OrderStyleResponse::developmentNo));
+        Map<String, List<OrderStyleResponse>> byStyle = new LinkedHashMap<>();
+        for (OrderStyleResponse row : rows) {
+            String key = hasText(row.developmentNo()) ? row.developmentNo() : "UNNAMED:" + row.detailId();
+            byStyle.computeIfAbsent(key, ignored -> new ArrayList<>()).add(row);
+        }
+        return byStyle.entrySet().stream().map(entry -> {
+            List<OrderStyleResponse> entries = entry.getValue();
+            return new OrderStyleSummaryResponse(entry.getKey(), entries.get(0).developmentNo(),
+                    entries.stream().map(OrderStyleResponse::imageUrl).filter(this::hasText).findFirst().orElse(null),
+                    entries.stream().mapToInt(row -> nullToZero(row.quantity())).sum(),
+                    entries.stream().mapToInt(row -> nullToZero(row.shippedQuantity())).sum(),
+                    entries.stream().mapToInt(row -> nullToZero(row.unshippedQuantity())).sum(),
+                    (int) entries.stream().map(row -> row.order().getId()).distinct().count(),
+                    OrderSizeQuantities.columns(entries.stream().flatMap(row -> row.sizeQuantities().keySet().stream()).toList()),
+                    List.copyOf(entries));
+        }).toList();
+    }
+
+    private String styleListKey(String value) {
+        String normalized = DevelopmentNoUtil.normalize(value);
+        return hasText(normalized) ? normalized.toUpperCase(Locale.ROOT)
+                : com.shoefactory.assistant.service.CustomerPriceService.normalize(value);
+    }
+
     private List<OrderGroup> groupOrders(List<OrderRecord> orders) {
         Map<String, List<OrderRecord>> grouped = new LinkedHashMap<>();
         for (OrderRecord order : orders) {
@@ -350,10 +474,14 @@ public class OrderServiceImpl implements OrderService {
             OrderRecordResponse response,
             List<String> developmentNos
     ) {
+        return matchesDevelopmentNos(response.getDevelopmentNoList(), developmentNos);
+    }
+
+    private boolean matchesDevelopmentNos(List<String> availableStyles, List<String> developmentNos) {
         if (developmentNos.isEmpty()) {
             return true;
         }
-        List<String> availableValues = response.getDevelopmentNoList().stream()
+        List<String> availableValues = availableStyles.stream()
                 .map(DevelopmentNoUtil::normalizeSearchTerm)
                 .filter(this::hasText)
                 .map(value -> value.toUpperCase(Locale.ROOT))

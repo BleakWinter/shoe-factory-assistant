@@ -5,7 +5,6 @@ import {
     Image,
     Popconfirm,
     Space,
-    Table,
     Tabs,
     Tag,
     Typography,
@@ -27,49 +26,9 @@ import type {
 } from "../types/order";
 import { formatDateTime, formatEmpty } from "../utils/format";
 import { getMatchingPackingDetails } from "../utils/orderMatching";
-import { getPackingTotalPairs } from "../utils/packingTotals";
-
-function renderSizeQuantities(value?: Record<string, number>) {
-    const entries = Object.entries(value || {})
-        .filter(([, count]) => Number(count) > 0)
-        .sort(([left], [right]) => compareSizes(left, right));
-
-    if (entries.length === 0) {
-        return "-";
-    }
-
-    return (
-        <div className="size-grid">
-            {entries.map(([size, count]) => (
-                <span key={size}>
-          {size}: {count}
-        </span>
-            ))}
-        </div>
-    );
-}
-
-function compareSizes(left: string, right: string) {
-    const leftValue = parseSizeValue(left);
-    const rightValue = parseSizeValue(right);
-
-    if (
-        leftValue !== null &&
-        rightValue !== null &&
-        leftValue !== rightValue
-    ) {
-        return leftValue - rightValue;
-    }
-
-    return left.localeCompare(right, "zh-CN", { numeric: true });
-}
-
-function parseSizeValue(value: string) {
-    const normalized = value.trim().replace("陆", ".5");
-    const match = normalized.match(/\d+(?:\.\d+)?/);
-
-    return match ? Number(match[0]) : null;
-}
+import { getPackingTotalPairs, sumSizeQuantities } from "../utils/packingTotals";
+import ConfigurableTable from "../components/ConfigurableTable";
+import { createSizeColumns, mergeSizeColumns, sizeColumnLabels } from "../components/OrderSizeColumns";
 
 function renderProcesses(processes?: OrderDetailProcess[]) {
     if (!processes || processes.length === 0) {
@@ -187,6 +146,13 @@ export default function OrderDetailPage() {
         setFocusedDetail(record);
         setActiveTab("PACKING");
     }, []);
+
+    const orderSizeSchema = useMemo(() => mergeSizeColumns(details), [details]);
+    const packingSizeSchema = useMemo(() => mergeSizeColumns(packingDetails), [packingDetails]);
+    const orderSizeColumns = useMemo(() => createSizeColumns<OrderRecordDetail>(orderSizeSchema,
+        (row) => row.displaySizeQuantities, undefined, (row) => row.sizeQuantitiesError), [orderSizeSchema]);
+    const packingSizeColumns = useMemo(() => createSizeColumns<OrderPackingDetail>(packingSizeSchema,
+        (row) => row.displaySizeQuantities, undefined, (row) => row.sizeQuantitiesError), [packingSizeSchema]);
 
     const detailColumns = useMemo<ColumnsType<OrderRecordDetail>>(
         () => [
@@ -323,19 +289,14 @@ export default function OrderDetailPage() {
                 render: formatEmpty,
             },
 
-            {
-                title: "尺码数量",
-                dataIndex: "sizeQuantities",
-                width: 240,
-                render: renderSizeQuantities,
-            },
+            ...orderSizeColumns,
 
             {
                 title: "双数",
                 dataIndex: "quantity",
                 width: 90,
                 align: "right",
-                render: formatEmpty,
+                render: (value, row) => formatEmpty(value > 0 ? value : sumSizeQuantities(row.displaySizeQuantities) || value),
             },
 
             {
@@ -422,7 +383,7 @@ export default function OrderDetailPage() {
                 ),
             },
         ],
-        [handleDeleteDetail, matchingPackingDetailsByDetailId, showMatchingPackingDetails],
+        [handleDeleteDetail, matchingPackingDetailsByDetailId, showMatchingPackingDetails, orderSizeColumns],
     );
 
     const packingDetailColumns = useMemo<
@@ -520,12 +481,7 @@ export default function OrderDetailPage() {
                 render: formatEmpty,
             },
 
-            {
-                title: "尺码数量",
-                dataIndex: "sizeQuantities",
-                width: 260,
-                render: renderSizeQuantities,
-            },
+            ...packingSizeColumns,
 
             {
                 title: "CTNS",
@@ -558,7 +514,7 @@ export default function OrderDetailPage() {
                 render: formatEmpty,
             },
         ],
-        [],
+        [packingSizeColumns],
     );
 
     return (
@@ -601,18 +557,23 @@ export default function OrderDetailPage() {
                             key: "ORDER",
                             label: `订单明细 (${details.length})`,
                             children: (
-                                <Table
-                                    rowKey="id"
-                                    loading={loading}
-                                    columns={detailColumns}
-                                    dataSource={details}
-                                    pagination={{
-                                        pageSize: 20,
-                                        showSizeChanger: true,
-                                    }}
-                                    scroll={{ x: 3800 }}
-                                    className="data-table"
-                                />
+                                <div>
+                                    <Typography.Paragraph type="secondary">各尺码数量为该明细的总双数。</Typography.Paragraph>
+                                    <ConfigurableTable<OrderRecordDetail>
+                                        settingsKey="order-details"
+                                        columnLabels={sizeColumnLabels(orderSizeSchema)}
+                                        rowKey="id"
+                                        loading={loading}
+                                        columns={detailColumns}
+                                        dataSource={details}
+                                        pagination={{
+                                            pageSize: 20,
+                                            showSizeChanger: true,
+                                        }}
+                                        scroll={{ x: 3800 }}
+                                        className="data-table size-quantity-table"
+                                    />
+                                </div>
                             ),
                         },
                         {
@@ -638,7 +599,10 @@ export default function OrderDetailPage() {
                                         </div>
                                     ) : null}
 
-                                    <Table
+                                    <Typography.Paragraph type="secondary">尺码按装箱单原始配码展示，CTNS 为箱数，TTL PRS 为总双数。</Typography.Paragraph>
+                                    <ConfigurableTable<OrderPackingDetail>
+                                        settingsKey="packing-details"
+                                        columnLabels={sizeColumnLabels(packingSizeSchema)}
                                         rowKey="id"
                                         loading={loading}
                                         columns={packingDetailColumns}
@@ -648,7 +612,7 @@ export default function OrderDetailPage() {
                                             showSizeChanger: true,
                                         }}
                                         scroll={{ x: 2240 }}
-                                        className="data-table"
+                                        className="data-table size-quantity-table"
                                     />
                                 </div>
                             ),

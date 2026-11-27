@@ -66,6 +66,8 @@ public class OrderExcelImportServiceImpl implements OrderExcelImportService {
 
     public OrderExcelImportServiceImpl(FileStorageUtil fileStorageUtil) {
         this.fileStorageUtil = fileStorageUtil;
+        // 箱号、PO 等文本字段也可能来自公式，读取 Excel 保存的结果而不是公式本身。
+        formatter.setUseCachedValuesForFormulaCells(true);
     }
 
     @Override

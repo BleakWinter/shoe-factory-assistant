@@ -5,6 +5,7 @@ import com.shoefactory.assistant.dto.DevelopmentNoOptionResponse;
 import com.shoefactory.assistant.dto.OrderPackingDetailResponse;
 import com.shoefactory.assistant.dto.OrderRecordDetailResponse;
 import com.shoefactory.assistant.dto.OrderRecordResponse;
+import com.shoefactory.assistant.dto.OrderStyleSummaryResponse;
 import com.shoefactory.assistant.dto.OrderStatisticsResponse;
 import com.shoefactory.assistant.dto.OrderUploadResponse;
 import com.shoefactory.assistant.dto.PageResponse;
@@ -83,6 +84,30 @@ public class OrderController {
     @GetMapping("/development-options")
     public ApiResponse<List<DevelopmentNoOptionResponse>> listDevelopmentNoOptions() {
         return ApiResponse.ok(orderService.listDevelopmentNoOptions());
+    }
+
+    @GetMapping("/styles")
+    public ApiResponse<PageResponse<OrderStyleSummaryResponse>> listOrderStyles(
+            @RequestParam(required = false) String orderNo,
+            @RequestParam(required = false) String developmentNos,
+            @RequestParam(required = false) String recognitionStatus,
+            @RequestParam(required = false) Long customerId,
+            @RequestParam(required = false) String shipmentStatus,
+            @RequestParam(defaultValue = "1") long page,
+            @RequestParam(defaultValue = "20") long size
+    ) {
+        return ApiResponse.ok(orderService.listOrderStyles(
+                orderNo, developmentNos, recognitionStatus, customerId, shipmentStatus, page, size));
+    }
+
+    @GetMapping("/styles/detail")
+    public ApiResponse<OrderStyleSummaryResponse> getOrderStyle(
+            @RequestParam String key,
+            @RequestParam(required = false) String orderNo,
+            @RequestParam(required = false) Long customerId,
+            @RequestParam(required = false) String shipmentStatus
+    ) {
+        return ApiResponse.ok(orderService.getOrderStyle(key, orderNo, customerId, shipmentStatus));
     }
 
     @GetMapping("/statistics")

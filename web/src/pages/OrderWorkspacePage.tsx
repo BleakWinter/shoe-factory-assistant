@@ -12,7 +12,6 @@ import {
   Popover,
   Select,
   Space,
-  Table,
   Tag,
   Typography,
 } from "antd";
@@ -38,9 +37,11 @@ import type {
   OrderRecordQueryParams,
 } from "../types/order";
 import { formatDateTime, formatEmpty } from "../utils/format";
-import { getPackingTotalPairs } from "../utils/packingTotals";
+import { getPackingTotalPairs, sumSizeQuantities } from "../utils/packingTotals";
 import ManualOrderEditor from "../components/ManualOrderEditor";
 import { useCustomers } from "../hooks/useCustomers";
+import ConfigurableTable from "../components/ConfigurableTable";
+import { createSizeColumns, mergeSizeColumns, sizeColumnLabels } from "../components/OrderSizeColumns";
 
 interface FilterValues {
   customerId?: number;
@@ -138,40 +139,6 @@ function renderRecognitionFlags(record: OrderRecord) {
       </Tag>
     </Space>
   );
-}
-
-function renderSizeQuantities(value?: Record<string, number>) {
-  const entries = Object.entries(value || {})
-    .filter(([, count]) => Number(count) > 0)
-    .sort(([left], [right]) => compareSizes(left, right));
-  if (entries.length === 0) {
-    return "-";
-  }
-
-  return (
-    <div className="size-grid">
-      {entries.map(([size, count]) => (
-        <span key={size}>
-          {size}: {count}
-        </span>
-      ))}
-    </div>
-  );
-}
-
-function compareSizes(left: string, right: string) {
-  const leftValue = parseSizeValue(left);
-  const rightValue = parseSizeValue(right);
-  if (leftValue !== null && rightValue !== null && leftValue !== rightValue) {
-    return leftValue - rightValue;
-  }
-  return left.localeCompare(right, "zh-CN", { numeric: true });
-}
-
-function parseSizeValue(value: string) {
-  const normalized = value.trim().replace("陆", ".5");
-  const match = normalized.match(/\d+(?:\.\d+)?/);
-  return match ? Number(match[0]) : null;
 }
 
 function renderProcesses(processes?: OrderDetailProcess[]) {
@@ -410,6 +377,13 @@ export default function OrderWorkspacePage() {
     [openDetails, recognizingKey, runRecognition, navigate,customers],
   );
 
+  const orderSizeSchema = useMemo(() => mergeSizeColumns(details), [details]);
+  const packingSizeSchema = useMemo(() => mergeSizeColumns(packingDetails), [packingDetails]);
+  const orderSizeColumns = useMemo(() => createSizeColumns<OrderRecordDetail>(orderSizeSchema,
+    (row) => row.displaySizeQuantities, undefined, (row) => row.sizeQuantitiesError), [orderSizeSchema]);
+  const packingSizeColumns = useMemo(() => createSizeColumns<OrderPackingDetail>(packingSizeSchema,
+    (row) => row.displaySizeQuantities, undefined, (row) => row.sizeQuantitiesError), [packingSizeSchema]);
+
   const detailColumns = useMemo<ColumnsType<OrderRecordDetail>>(
     () => [
       {
@@ -446,14 +420,15 @@ export default function OrderWorkspacePage() {
       { title: "中底/包中底", dataIndex: "insolePlatform", width: 150, render: formatEmpty },
       { title: "大底", dataIndex: "outsole", width: 260, render: formatEmpty },
       { title: "商标", dataIndex: "trademark", width: 150, render: formatEmpty },
-      { title: "尺码数量", dataIndex: "sizeQuantities", width: 240, render: renderSizeQuantities },
-      { title: "双数", dataIndex: "quantity", width: 90, align: "right", render: formatEmpty },
+      ...orderSizeColumns,
+      { title: "双数", dataIndex: "quantity", width: 90, align: "right",
+        render: (value, row) => formatEmpty(value > 0 ? value : sumSizeQuantities(row.displaySizeQuantities) || value) },
       { title: "箱数", dataIndex: "cartonCount", width: 90, align: "right", render: formatEmpty },
       { title: "开始箱号", dataIndex: "cartonStart", width: 120, render: formatEmpty },
       { title: "结束箱号", dataIndex: "cartonEnd", width: 120, render: formatEmpty },
       { title: "盒规", dataIndex: "boxSpec", width: 120, render: formatEmpty },
     ],
-    [],
+    [orderSizeColumns],
   );
 
   const packingDetailColumns = useMemo<ColumnsType<OrderPackingDetail>>(
@@ -486,13 +461,13 @@ export default function OrderWorkspacePage() {
       { title: "客人颜色", dataIndex: "customerColor", width: 170, render: formatEmpty },
       { title: "面料材质", dataIndex: "material", width: 150, render: formatEmpty },
       { title: "商标", dataIndex: "trademark", width: 120, render: formatEmpty },
-      { title: "尺码数量", dataIndex: "sizeQuantities", width: 260, render: renderSizeQuantities },
+      ...packingSizeColumns,
       { title: "CTNS", dataIndex: "cartonCount", width: 90, align: "right", render: formatEmpty },
       { title: "TTL PRS", key: "totalPairs", width: 100, align: "right", render: (_, record) => formatEmpty(getPackingTotalPairs(record)) },
       { title: "开始箱号", dataIndex: "cartonStart", width: 120, render: formatEmpty },
       { title: "结束箱号", dataIndex: "cartonEnd", width: 120, render: formatEmpty },
     ],
-    [],
+    [packingSizeColumns],
   );
 
   const pagination: TablePaginationConfig = {
@@ -558,7 +533,8 @@ export default function OrderWorkspacePage() {
           </Form.Item>
         </Form>
 
-        <Table
+        <ConfigurableTable<OrderRecord>
+          settingsKey="orders-list"
           rowKey="id"
           loading={loading}
           columns={columns}
@@ -598,14 +574,16 @@ export default function OrderWorkspacePage() {
               key: "ORDER",
               label: "订单明细",
               children: (
-                <Table
+                <ConfigurableTable<OrderRecordDetail>
+                  settingsKey="order-details"
+                  columnLabels={sizeColumnLabels(orderSizeSchema)}
                   rowKey="id"
                   loading={orderDetailLoading}
                   columns={detailColumns}
                   dataSource={details}
                   pagination={{ pageSize: 5, showSizeChanger: false }}
                   scroll={{ x: 3430 }}
-                  className="data-table"
+                  className="data-table size-quantity-table"
                   expandable={{
                     expandedRowRender: (record) => renderProcesses(record.processes),
                     rowExpandable: () => true,
@@ -617,14 +595,16 @@ export default function OrderWorkspacePage() {
               key: "PACKING",
               label: "装箱单明细",
               children: (
-                <Table
+                <ConfigurableTable<OrderPackingDetail>
+                  settingsKey="packing-details"
+                  columnLabels={sizeColumnLabels(packingSizeSchema)}
                   rowKey="id"
                   loading={packingDetailLoading}
                   columns={packingDetailColumns}
                   dataSource={packingDetails}
                   pagination={{ pageSize: 5, showSizeChanger: false }}
                   scroll={{ x: 2240 }}
-                  className="data-table"
+                  className="data-table size-quantity-table"
                 />
               ),
             },

@@ -1,0 +1,123 @@
+package com.shoefactory.assistant.service.report;
+
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.shoefactory.assistant.common.BusinessException;
+import com.shoefactory.assistant.dto.SizeSummaryRequest;
+import com.shoefactory.assistant.entity.OrderRecord;
+import com.shoefactory.assistant.entity.OrderRecordDetail;
+import com.shoefactory.assistant.entity.ShippingNoteTaskItem;
+import com.shoefactory.assistant.mapper.OrderRecordMapper;
+import com.shoefactory.assistant.mapper.OrderRecordDetailMapper;
+import com.shoefactory.assistant.mapper.ShippingNoteTaskItemMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import java.util.List;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class SizeSummaryServiceTest {
+    @Mock OrderRecordDetailMapper details;
+    @Mock OrderRecordMapper orders;
+    @Mock ShippingNoteTaskItemMapper shipments;
+    @InjectMocks SizeSummaryService service;
+
+    @BeforeAll static void metadata() {
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, ShippingNoteTaskItem.class);
+    }
+    @BeforeEach void defaults() {
+        var order = new OrderRecord();
+        order.setId(1L); order.setCustomerId(1L); order.setOrderNo("A"); order.setCustomerName("客户甲");
+        lenient().when(orders.selectBatchIds(anyCollection())).thenReturn(List.of(order));
+        lenient().when(shipments.selectList(any())).thenReturn(List.of());
+    }
+    @Test void deduplicatesDetailIdsAndCombinesTheSameOrderWithoutDoubleCounting() {
+        when(details.selectBatchIds(anyCollection())).thenReturn(List.of(row(11, 2, "{\"6\":2}"), row(12, 3, "{\"7\":3}")));
+        var report = service.build(request(11L, 11L, 12L));
+        assertThat(report.detailCount()).isEqualTo(2);
+        assertThat(report.orderCount()).isEqualTo(1);
+        assertThat(report.rows()).hasSize(1);
+        assertThat(report.totalQuantity()).isEqualTo(5);
+        assertThat(report.totals()).containsEntry("6", 2).containsEntry("7", 3);
+    }
+    @Test void multipliesPerCartonSizesOnlyWhenTheyReconcileWithTheOrderQuantity() {
+        var detail = row(11, 20, "{\"6\":2,\"7\":3}"); detail.setCartonCount(4);
+        when(details.selectBatchIds(anyCollection())).thenReturn(List.of(detail));
+        var report = service.build(request(11L));
+        assertThat(report.totals()).containsEntry("6", 8).containsEntry("7", 12);
+        assertThat(report.totalQuantity()).isEqualTo(20);
+    }
+    @Test void refusesSizesThatCannotBeReconciledInsteadOfInventingAProportion() {
+        var detail = row(11, 23, "{\"6\":2,\"7\":3}"); detail.setCartonCount(4);
+        when(details.selectBatchIds(anyCollection())).thenReturn(List.of(detail));
+        assertThatThrownBy(() -> service.build(request(11L))).isInstanceOf(BusinessException.class).hasMessageContaining("尺码合计与双数不一致");
+    }
+    @Test void rejectsASelectionThatWasShippedAfterThePageLoaded() {
+        when(details.selectBatchIds(anyCollection())).thenReturn(List.of(row(11, 2, "{\"6\":2}")));
+        var shipment = new ShippingNoteTaskItem(); shipment.setSourceDetailId(11L);
+        when(shipments.selectList(any())).thenReturn(List.of(shipment));
+        assertThatThrownBy(() -> service.build(request(11L))).isInstanceOf(BusinessException.class).hasMessageContaining("已有出货记录");
+    }
+    @Test void keepsNonstandardPairsSeparateFromTheReferencePairAndSingleSizes() {
+        when(details.selectBatchIds(anyCollection())).thenReturn(List.of(
+                row(11, 2, "{\"6.5/36\":2}"), row(12, 3, "{\"6.5/37\":3}"), row(13, 4, "{\"6.5\":4}")));
+        var report = service.build(request(11L, 12L, 13L));
+        assertThat(report.rows()).hasSize(2);
+        assertThat(report.rows()).extracting(SizeSummaryReport.Row::sizeType).containsExactly("单码", "双码");
+        assertThat(report.rows()).extracting(SizeSummaryReport.Row::quantity).containsExactly(4, 5);
+        assertThat(report.totals()).containsEntry("6.5", 6).containsEntry("6.5/37", 3);
+        assertThat(report.columns()).extracting(column -> column.key())
+                .containsExactly("5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "11", "6.5/37");
+        assertThat(report.columns()).anySatisfy(column -> {
+            assertThat(column.key()).isEqualTo("6.5/37"); assertThat(column.doubleLabel()).isEqualTo("37");
+        });
+    }
+    @Test void placesAllSingleSizeRowsBeforePairedRowsWhileKeepingOrderWithinEachGroup() {
+        var orderA = new OrderRecord(); orderA.setId(1L); orderA.setCustomerId(1L); orderA.setOrderNo("A");
+        var orderB = new OrderRecord(); orderB.setId(2L); orderB.setCustomerId(1L); orderB.setOrderNo("B");
+        var orderC = new OrderRecord(); orderC.setId(3L); orderC.setCustomerId(1L); orderC.setOrderNo("C");
+        when(orders.selectBatchIds(anyCollection())).thenReturn(List.of(orderC, orderA, orderB));
+        var paired = row(11, 2, "{\"6.5/36\":2}");
+        var mixed = row(12, 7, "{\"7/37\":3,\"7\":4}"); mixed.setOrderId(2L);
+        var single = row(13, 7, "{\"8\":7}"); single.setOrderId(3L);
+        when(details.selectBatchIds(anyCollection())).thenReturn(List.of(single, paired, mixed));
+
+        var report = service.build(request(13L, 12L, 11L));
+
+        assertThat(report.rows()).extracting(SizeSummaryReport.Row::sizeType)
+                .containsExactly("单码", "单码", "双码", "双码");
+        assertThat(report.rows()).extracting(SizeSummaryReport.Row::orderNo).containsExactly("B", "C", "A", "B");
+        assertThat(report.rows()).extracting(SizeSummaryReport.Row::quantity).containsExactly(4, 7, 2, 3);
+        assertThat(report.orderCount()).isEqualTo(3);
+        assertThat(report.totalQuantity()).isEqualTo(16);
+        assertThat(report.totals()).containsEntry("6.5", 2).containsEntry("7", 7).containsEntry("8", 7);
+    }
+    @Test void refusesMixedStylesAndMissingDetails() {
+        var other = row(12, 3, "{\"6\":3}"); other.setDevelopmentNo("JCD-195-24-10");
+        when(details.selectBatchIds(anyCollection())).thenReturn(List.of(row(11, 2, "{\"6\":2}"), other));
+        assertThatThrownBy(() -> service.build(request(11L, 12L))).hasMessageContaining("同一个款号");
+        when(details.selectBatchIds(anyCollection())).thenReturn(List.of());
+        assertThatThrownBy(() -> service.build(request(11L))).hasMessageContaining("已不存在");
+    }
+    @Test void refusesMissingNegativeAndFractionalQuantities() {
+        for (String json : new String[]{null, "{}", "{\"6\":-1}", "{\"6\":2.5}"}) {
+            when(details.selectBatchIds(anyCollection())).thenReturn(List.of(row(11, 2, json)));
+            assertThatThrownBy(() -> service.build(request(11L))).hasMessageContaining("有效尺码数量");
+        }
+    }
+    private SizeSummaryRequest request(Long... ids) { return new SizeSummaryRequest("JCD-195-24-01", List.of(ids)); }
+    private OrderRecordDetail row(long id, int quantity, String json) {
+        var row = new OrderRecordDetail(); row.setId(id); row.setOrderId(1L);
+        row.setDevelopmentNo("JCD-195-24-01"); row.setQuantity(quantity); row.setSizeQuantitiesJson(json);
+        return row;
+    }
+}

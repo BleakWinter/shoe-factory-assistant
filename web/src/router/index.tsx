@@ -5,6 +5,8 @@ import CustomerConfigPage from "../pages/CustomerConfigPage";
 import OrderDetailsRoute from "../pages/OrderDetailsRoute";
 import ManualOrderPage from "../pages/ManualOrderPage";
 import OrderWorkspacePage from "../pages/OrderWorkspacePage";
+import OrderStyleListPage from "../pages/OrderStyleListPage";
+import OrderStyleOrdersPage from "../pages/OrderStyleOrdersPage";
 import PackingOrderPage from "../pages/PackingOrderPage";
 import ReceivingRecordDetailPage from "../pages/ReceivingRecordDetailPage";
 import ReceivingRecordListPage from "../pages/ReceivingRecordListPage";
@@ -29,6 +31,8 @@ export const router = createBrowserRouter([
       // 默认进入订单列表；爸妈常用的上传入口在 /tasks。
       { index: true, element: <Navigate to="/orders" replace /> },
       { path: "orders", element: <OrderWorkspacePage /> },
+      { path: "order-styles", element: <OrderStyleListPage /> },
+      { path: "order-styles/orders", element: <OrderStyleOrdersPage /> },
       { path: "statistics", element: <ShoeStatisticsPage /> },
       { path: "receiving-records", element: <ReceivingRecordListPage /> },
       { path: "receiving-records/:id", element: <ReceivingRecordDetailPage /> },

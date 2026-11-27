@@ -83,6 +83,54 @@ export interface DevelopmentNoOption {
   children?: DevelopmentNoOption[];
 }
 
+export type ShipmentStatusFilter = "ALL" | "UNSHIPPED" | "SHIPPED";
+
+export interface OrderStyleQueryParams {
+  customerId?: number;
+  orderNo?: string;
+  developmentNos?: string;
+  recognitionStatus?: string;
+  shipmentStatus?: ShipmentStatusFilter;
+  page?: number;
+  size?: number;
+}
+
+export interface OrderStyleOrder {
+  key: string;
+  order: OrderRecord;
+  detailId?: number | null;
+  partNo: number;
+  lineNo?: number | null;
+  developmentNo: string;
+  imageUrl?: string;
+  quantity?: number | null;
+  shippedQuantity?: number | null;
+  unshippedQuantity?: number | null;
+  cartonCount?: number | null;
+  shipmentStatus: "UNSHIPPED" | "SHIPPED";
+  hasSizeQuantities: boolean;
+  sizeQuantities?: Record<string, number>;
+  sizeQuantitiesError?: string | null;
+}
+
+export interface OrderStyleSizeColumn {
+  key: string;
+  label: string;
+  doubleLabel?: string | null;
+}
+
+export interface OrderStyleRecord {
+  key: string;
+  developmentNo: string;
+  imageUrl?: string;
+  quantity: number;
+  shippedQuantity: number;
+  unshippedQuantity: number;
+  orderCount: number;
+  sizeColumns: OrderStyleSizeColumn[];
+  orders: OrderStyleOrder[];
+}
+
 export interface DevelopmentNoOrderReference {
   orderId?: number;
   invoiceNo?: string;
@@ -214,6 +262,9 @@ export interface OrderRecordDetail {
   outsole?: string;
   trademark?: string;
   sizeQuantities?: Record<string, number>;
+  displaySizeQuantities?: Record<string, number>;
+  sizeColumns?: OrderStyleSizeColumn[];
+  sizeQuantitiesError?: string | null;
   quantity?: number;
   cartonCount?: number;
   cartonStart?: string;
@@ -244,6 +295,9 @@ export interface OrderPackingDetail {
   itemNumber?: string;
   trademark?: string;
   sizeQuantities?: Record<string, number>;
+  displaySizeQuantities?: Record<string, number>;
+  sizeColumns?: OrderStyleSizeColumn[];
+  sizeQuantitiesError?: string | null;
   cartonCount?: number;
   totalPairs?: number;
   cartonStart?: string;

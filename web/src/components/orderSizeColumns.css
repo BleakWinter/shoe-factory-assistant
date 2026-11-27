@@ -1,0 +1,60 @@
+.size-quantity-table.ant-table-wrapper .ant-table-thead > tr > th {
+  color: #fff;
+  background: #1f4e78;
+  border-color: rgb(255 255 255 / 35%);
+}
+
+.size-quantity-table.ant-table-wrapper .ant-table-thead > tr > th::before { display: none; }
+
+.size-quantity-table.ant-table-wrapper .ant-table-thead > tr > th.order-style-report-size-header {
+  border-inline-end: 1px solid rgb(255 255 255 / 60%) !important;
+  border-bottom: 1px solid rgb(255 255 255 / 60%) !important;
+}
+
+.size-quantity-table.ant-table-wrapper .ant-table-tbody > tr > td.order-style-size-value {
+  border-inline-end: 1px solid #b8c6d5 !important;
+  border-bottom: 1px solid #b8c6d5 !important;
+}
+
+.size-quantity-table.ant-table-wrapper .ant-table-thead > tr > th:not(.order-style-report-size-header) + th.order-style-report-size-header,
+.size-quantity-table.ant-table-wrapper .ant-table-thead > tr > th.order-style-report-size-header:first-child {
+  border-inline-start: 1px solid rgb(255 255 255 / 60%) !important;
+}
+
+.size-quantity-table.ant-table-wrapper .ant-table-tbody > tr > td:not(.order-style-size-value) + td.order-style-size-value,
+.size-quantity-table.ant-table-wrapper .ant-table-tbody > tr > td.order-style-size-value:first-child {
+  border-inline-start: 1px solid #b8c6d5 !important;
+}
+
+.order-style-size-value {
+  padding-inline: 6px !important;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.order-style-size-types {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.order-style-size-types .ant-tag { margin: 0; }
+.size-quantity-table .ant-table-thead .order-style-report-size-header { padding: 0 !important; }
+
+.order-style-report-size-heading {
+  display: flex;
+  flex-direction: column;
+  color: #fff;
+  background: #1f4e78;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 28px;
+}
+
+.order-style-report-size-top { border-bottom: 1px solid rgb(255 255 255 / 60%); }
+.order-style-report-size-top.has-comparison { background: #c65911; }
+.order-style-mixed-count { display: flex; flex-direction: column; gap: 4px; }
+.order-style-mixed-count > span { display: flex; justify-content: space-between; gap: 4px; min-height: 20px; }
+.order-style-mixed-count small { color: #64748b; font-size: 10px; }

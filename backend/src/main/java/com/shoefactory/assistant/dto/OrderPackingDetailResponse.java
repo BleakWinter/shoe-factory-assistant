@@ -4,10 +4,13 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shoefactory.assistant.entity.OrderPackingDetail;
 import com.shoefactory.assistant.util.CustomerNameUtil;
+import com.shoefactory.assistant.common.BusinessException;
+import com.shoefactory.assistant.util.OrderSizeQuantities;
 
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.Map;
+import java.util.List;
 
 public class OrderPackingDetailResponse {
 
@@ -31,6 +34,9 @@ public class OrderPackingDetailResponse {
     private String itemNumber;
     private String trademark;
     private Map<String, Integer> sizeQuantities;
+    private Map<String, Integer> displaySizeQuantities = Map.of();
+    private List<OrderSizeQuantities.Column> sizeColumns;
+    private String sizeQuantitiesError;
     private Integer cartonCount;
     private Integer totalPairs;
     private String cartonStart;
@@ -57,6 +63,14 @@ public class OrderPackingDetailResponse {
         response.setItemNumber(detail.getItemNumber());
         response.setTrademark(detail.getTrademark());
         response.setSizeQuantities(parseSizeQuantities(detail.getSizeQuantitiesJson()));
+        if (detail.getSizeQuantitiesJson() != null && !detail.getSizeQuantitiesJson().isBlank()) {
+            try {
+                response.displaySizeQuantities = OrderSizeQuantities.originalPairs(detail.getSizeQuantitiesJson(), detail.getId());
+            } catch (BusinessException error) {
+                response.sizeQuantitiesError = error.getMessage();
+            }
+        }
+        response.sizeColumns = OrderSizeQuantities.columns(response.displaySizeQuantities.keySet());
         response.setCartonCount(detail.getCartonCount());
         response.setTotalPairs(detail.getTotalPairs());
         response.setCartonStart(detail.getCartonStart());
@@ -110,6 +124,9 @@ public class OrderPackingDetailResponse {
     public String getTrademark() { return trademark; }
     public void setTrademark(String trademark) { this.trademark = trademark; }
     public Map<String, Integer> getSizeQuantities() { return sizeQuantities; }
+    public Map<String, Integer> getDisplaySizeQuantities() { return displaySizeQuantities; }
+    public List<OrderSizeQuantities.Column> getSizeColumns() { return sizeColumns; }
+    public String getSizeQuantitiesError() { return sizeQuantitiesError; }
     public void setSizeQuantities(Map<String, Integer> sizeQuantities) { this.sizeQuantities = sizeQuantities; }
     public Integer getCartonCount() { return cartonCount; }
     public void setCartonCount(Integer cartonCount) { this.cartonCount = cartonCount; }
