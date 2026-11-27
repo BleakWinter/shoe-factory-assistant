@@ -3,6 +3,7 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [react()],
+  base: "/mobile/",
   server: {
     port: 5174,
     host: "0.0.0.0",

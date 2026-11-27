@@ -22,9 +22,17 @@ flock -x 9
 find "$release_root/releases" -mindepth 1 -maxdepth 1 -type d -name '.staging.??????' -exec rm -rf -- {} +
 find "$release_root" -mindepth 1 -maxdepth 1 -type d -name '.pointers.??????' -exec rm -rf -- {} +
 
-current=$(readlink "$release_root/current")
+current=$(readlink "$release_root/current" || true)
 previous=$(readlink "$release_root/previous" || true)
-if [[ ! $current =~ ^releases/[[:alnum:]][[:alnum:]_.-]*$ || ! -s "$release_root/$current/index.html" ]]; then
+if [[ -z $current ]]; then
+    # Bootstrap is opt-in so a damaged PC release cannot become an accidental first release.
+    if [[ ${ALLOW_INITIAL_RELEASE:-0} != 1 || -e "$release_root/current" || -L "$release_root/current" ||
+          -e "$release_root/previous" || -L "$release_root/previous" ||
+          -n $(find "$release_root/releases" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
+        echo "Current frontend release is missing; initial release requires an empty root and ALLOW_INITIAL_RELEASE=1" >&2
+        exit 1
+    fi
+elif [[ ! $current =~ ^releases/[[:alnum:]][[:alnum:]_.-]*$ || ! -s "$release_root/$current/index.html" ]]; then
     echo "Current frontend release is missing or invalid" >&2
     exit 1
 fi
@@ -55,8 +63,19 @@ verify_release() {
     curl --noproxy '*' -fsS --retry 2 --max-time 8 "$site_url" | cmp -s "$release_root/$1/index.html"
 }
 
-if ! { set_pointer previous "$current" && set_pointer current "$release" && verify_release "$release"; }; then
-    set_pointer current "$current"
+publish_release() {
+    if [[ -n $current ]]; then
+        set_pointer previous "$current" || return 1
+    fi
+    set_pointer current "$release" && verify_release "$release"
+}
+
+if ! publish_release; then
+    if [[ -n $current ]]; then
+        set_pointer current "$current"
+    else
+        rm -f -- "$release_root/current"
+    fi
     if [[ -n $previous ]]; then
         set_pointer previous "$previous"
     else

@@ -68,6 +68,45 @@ homeserver 的 Jenkins 任务采用 `shoe-factory-<组件>-<动作>` 命名。`s
 
 验证成功后只保留 `current`、`previous` 指向的发布版本，清除本任务生成的更早目录。回退成功后移除失败版。构建结束清理工作区，归档保留最近 3 份，npm 内容缓存超过 512 MiB 时清空。
 
+## Jenkins 手机端构建与发布
+
+手机端独立任务为 `shoe-factory-mobile-deploy`，流水线使用 `deploy/Jenkinsfile.mobile`，从 SCM 读取代码和流水线文件。
+Git 凭据复用 `shoe-factory-github-readonly`，新任务可用 `deploy/jenkins-mobile-job.xml` 创建。模板默认 `*/main`；
+本次功能验收先使用 `*/codex/workshop-receiving-integration`。合入主线后，将任务 SCM 分支改为 `*/main`。
+任务只接受手动触发，沿用 Jenkins 的单执行器，以及现有 Node 24 rootless Podman 镜像和 npm 缓存。
+
+默认构建与归档 `mobile/dist/**`。在 **Build with Parameters** 勾选 `DEPLOY_MOBILE` 后才会发布。
+发布前读取 `/api/workshop/orders?page=1&size=1` 和 `/api/receiving-records?page=1&size=1`，
+确认真实收货后端和数据库可用。先完成收货 SQL 升级与后端发布，再发布手机端；
+新库执行 `sql/add_receiving_record.sql`，已建旧版收货表的环境再执行 `sql/upgrade_receiving_record_idempotency.sql`。
+
+手机入口为 `http://100.107.45.39/mobile/`，Vite 的 `base` 为 `/mobile/`，API 使用同源 `/api`。
+发布目录独立放在 `/srv/shoe-factory-frontend/mobile`，位于现有 Nginx 的父目录只读挂载内，保留 PC 端自己的版本目录。
+首次准备目录：
+
+```bash
+install -d -o jenkins -g jenkins -m 0755 /srv/shoe-factory-frontend/mobile /srv/shoe-factory-frontend/mobile/releases
+```
+
+把 `deploy/nginx-mobile.conf` 的 location 片段加入现有 Nginx `server` 块。
+现用 `/home/lds/shoe-factory-nginx/default.conf` 是单文件 bind mount，以保留 inode 的方式写入，
+`docker exec nginx nginx -t` 通过后执行 `docker exec nginx nginx -s reload`。
+手机端没有成功发布前，`/mobile/` 返回 404；发布后入口、深链接和资源都从手机端目录读取。
+无需新增宿主机端口或重新创建 Nginx 容器。
+
+手机任务调用仓库版本的 `deploy/publish-frontend.sh`，通过 `ALLOW_INITIAL_RELEASE=1` 显式允许空目录首次发布。
+现有 PC 调用保持默认行为，缺失 `current` 时仍会拒绝发布。
+首次验证失败会移除候选与新建指针，允许重新发布；后续发布失败恢复 `current/previous`。
+成功发布保留现行版和上一版，`/mobile/assets/` 也可读取上一版资源。
+
+发布脚本和 Nginx 路由可在 Linux/Docker 上隔离验证：
+
+```bash
+python3 deploy/test-frontend-publish.py --image nginx:1.27-alpine
+```
+
+测试仅在本机随机端口运行临时 Nginx，覆盖首次发布、显式开关、失败回退、两版保留、并发发布、资源回退和 PC/API 路由兼容性。
+
 ## homeserver 的 Jenkins 数据服务发布
 
 `shoe-factory-data-service-deploy` 对应 `deploy/Jenkinsfile.data-service`。点 **Build Now** 后从 GitHub `main` 拉取代码，在 Jenkins 的 rootless Podman 中构建 Python 镜像，运行现有渲染测试，成功后把带 Git 提交号和构建号的镜像交给 systemd 发布。构建机需预载 `docker.io/library/python:3.12-slim-bookworm`，并能访问 Debian 软件源与 PyPI。

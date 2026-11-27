@@ -1,0 +1,94 @@
+pipeline {
+    agent any
+
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '10', artifactNumToKeepStr: '3'))
+        timeout(time: 30, unit: 'MINUTES')
+    }
+
+    parameters {
+        booleanParam(name: 'DEPLOY_MOBILE', defaultValue: false, description: '构建成功后发布手机端到 /mobile/；需先部署收货后端和数据库升级')
+    }
+
+    environment {
+        XDG_RUNTIME_DIR = '/run/jenkins'
+        MOBILE_ROOT = '/srv/shoe-factory-frontend/mobile'
+        MOBILE_URL = 'http://100.107.45.39/mobile/'
+        API_URL = 'http://100.107.45.39/api'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                deleteDir()
+                checkout scm
+                sh 'git log -1 --format="Building %h %s"'
+            }
+        }
+
+        stage('Build mobile') {
+            steps {
+                sh '''
+                    set -eu
+                    mkdir -p "$HOME/.npm"
+                    podman --cgroup-manager=cgroupfs run --rm --pull=never \\
+                        --network slirp4netns --userns keep-id \\
+                        -e NPM_CONFIG_CACHE=/npm-cache -e NODE_OPTIONS=--max-old-space-size=896 \\
+                        -v "$WORKSPACE:/build:rw" -v "$HOME/.npm:/npm-cache:rw" \\
+                        -w /build/mobile localhost/shoe-ci-node:node24 \\
+                        sh -ec 'node --version; npm ci --no-audit --no-fund; npm run build'
+                    test -s mobile/dist/index.html
+                '''
+                archiveArtifacts artifacts: 'mobile/dist/**', fingerprint: true
+            }
+        }
+
+        stage('Check receiving backend') {
+            when {
+                expression { params.DEPLOY_MOBILE }
+            }
+            steps {
+                sh '''
+                    set -eu
+                    for endpoint in workshop/orders receiving-records; do
+                        curl --noproxy '*' -fsS --max-time 15 "$API_URL/$endpoint?page=1&size=1" |
+                            python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("success") is True and isinstance(d.get("data",{}).get("records"),list), "Receiving backend or database is not ready"'
+                    done
+                '''
+            }
+        }
+
+        stage('Deploy mobile') {
+            when {
+                expression { params.DEPLOY_MOBILE }
+            }
+            steps {
+                sh '''
+                    set -eu
+                    release="$(git rev-parse --short=12 HEAD)-$BUILD_NUMBER"
+                    ALLOW_INITIAL_RELEASE=1 bash deploy/publish-frontend.sh mobile/dist "$MOBILE_ROOT" "$release" "$MOBILE_URL"
+                '''
+            }
+        }
+    }
+
+    post {
+        always {
+            script {
+                try {
+                    sh '''
+                        set -eu
+                        cache="$HOME/.npm/_cacache"
+                        if [ -d "$cache" ] && [ "$(du -sk "$cache" | cut -f 1)" -gt 524288 ]; then
+                            rm -rf -- "$cache"
+                        fi
+                    '''
+                } finally {
+                    deleteDir()
+                }
+            }
+        }
+    }
+}
