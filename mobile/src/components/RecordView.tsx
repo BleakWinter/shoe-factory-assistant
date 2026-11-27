@@ -1,0 +1,127 @@
+import type { ReceivingRecord } from "../types";
+import { recordOrderTag } from "../lib/orders";
+import { Tag } from "./Tag";
+
+interface RecordViewProps {
+  record: ReceivingRecord;
+  mode: "detail" | "result";
+}
+
+export function RecordView({ record, mode }: RecordViewProps) {
+  return (
+    <>
+      {mode === "result" ? (
+        <>
+          <div className="card">
+            <div className="row">
+              <strong>已生成收货记录</strong>
+              <Tag tone="blue">待开单</Tag>
+            </div>
+            <div className="row">
+              <span className="orderno">{record.no}</span>
+              <span className="meta">
+                {record.boxCount} 箱 · {record.pairs} 双
+              </span>
+            </div>
+            <div className="meta">
+              {record.time} · {record.orders.length} 个订单 · 一次收货一张记录
+            </div>
+          </div>
+          <div className="summary3">
+            <div>
+              <span>本次收货</span>
+              <strong>{record.boxCount} 箱</strong>
+            </div>
+            <div>
+              <span>涉及订单</span>
+              <strong>{record.orders.length}</strong>
+            </div>
+            <div>
+              <span>未满箱</span>
+              <strong className={record.shortCount ? "red" : "green"}>{record.shortCount} 箱</strong>
+            </div>
+          </div>
+          <div
+            className={`meta small record-summary ${
+              record.shortOrders || record.missingOrders ? "red" : "green"
+            }`}
+          >
+            齐套 {record.completeOrders} 单 · 未满 {record.shortOrders} 单 · 缺箱 {record.missingOrders} 单
+          </div>
+        </>
+      ) : (
+        <div className="card">
+          <div className="row">
+            <span className="orderno">{record.no}</span>
+            <Tag tone="blue">待开单</Tag>
+          </div>
+          <div className="meta">
+            {record.time} · {record.boxCount} 箱 · {record.pairs} 双 · {record.orders.length} 个订单
+          </div>
+          {record.shortCount > 0 ? (
+            <div className="meta small red record-short-tip">
+              未满 {record.shortCount} 箱，PC 判断这些订单能不能出
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      {record.orders.map((order) => {
+        const tag = recordOrderTag(order);
+        return (
+          <div className="card" key={order.id}>
+            <div className="row">
+              <strong>{order.no}</strong>
+              <Tag tone={tag.tone}>{tag.text}</Tag>
+            </div>
+            <div className="row">
+              <span className="meta">{order.customer}</span>
+              <span className="meta">
+                本单 {order.totalBoxes} 箱 · 已收 {order.receivedBoxes} · 缺 {order.missingBoxes}
+              </span>
+            </div>
+            {order.lines.map((line, lineIndex) => (
+              <div className="record-line" key={`${line.dev}-${lineIndex}`}>
+                <div className="row">
+                  <span className="meta small muted">
+                    {line.dev} · 收 {line.rec}/{line.total}
+                    {line.short ? ` · 未满 ${line.short} 箱` : ""}
+                  </span>
+                  {line.missing.length > 0 ? (
+                    <span className="meta small red">缺 {line.missing.join("、")}</span>
+                  ) : null}
+                </div>
+                {line.boxes.length > 0 ? (
+                  line.boxes.map((box) => {
+                    const short = box.act < box.exp;
+                    return (
+                      <div className="record-box-row" key={`${line.dev}-${box.no}`}>
+                        <span className="lead">
+                          <strong>箱 {box.no}</strong>
+                          <span className="meta">
+                            {line.dev} · {box.act}/{box.exp} 双
+                          </span>
+                        </span>
+                        <Tag tone={short ? "red" : "green"}>
+                          {short ? `未满 · ${box.reason || "未填原因"}` : "满箱"}
+                        </Tag>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="meta small muted record-line-empty">本次未收这个款</div>
+                )}
+              </div>
+            ))}
+          </div>
+        );
+      })}
+
+      <div className="hintcard">
+        {mode === "result"
+          ? "手机只到收货记录；到 PC 打开这张记录，挑可出的订单开出货单。未满箱补满或放行后再打印，其余订单留工厂仓库。"
+          : "PC 按订单状态挑可出：已齐套的可以直接开出货单；未满或缺箱的留仓/先处理，其余订单不打印。"}
+      </div>
+    </>
+  );
+}

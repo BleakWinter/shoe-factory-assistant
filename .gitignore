@@ -8,6 +8,8 @@ print-agent/target/
 node_modules/
 web/dist/
 web/build/
+mobile/dist/
+mobile/build/
 /outputs/
 /output/
 /tmp/

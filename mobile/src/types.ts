@@ -1,0 +1,87 @@
+export type Tab = "orders" | "receiving" | "records" | "more";
+export type DetailSegment = "styles" | "packing" | "history";
+export type RecordSegment = "records" | "owed";
+
+export type View =
+  | { kind: "list" }
+  | { kind: "orderDetail"; orderId: number }
+  | { kind: "recordDetail"; recordId: string }
+  | { kind: "receiveResult"; recordId: string };
+
+export interface Box {
+  no: string;
+  exp: number;
+  act: number;
+  reason: string;
+  receivedAt?: string;
+}
+
+export interface Line {
+  id: string;
+  dev: string;
+  pairs: number;
+  sizes: Record<string, number>;
+  boxes: Box[];
+}
+
+export interface Order {
+  id: number;
+  no: string;
+  customer: string;
+  due: string;
+  lines: Line[];
+}
+
+export interface SessionBox {
+  orderId: number;
+  boxNo: string;
+}
+
+export interface ReceiveSheetState {
+  orderId: number;
+  boxNo: string;
+  exp: number;
+  act: number;
+  reason: string;
+}
+
+export interface RecordLine {
+  dev: string;
+  total: number;
+  rec: number;
+  short: number;
+  missing: string[];
+  boxes: Box[];
+}
+
+export interface RecordOrder {
+  id: number;
+  no: string;
+  customer: string;
+  totalBoxes: number;
+  receivedBoxes: number;
+  missingBoxes: number;
+  shortBoxes: number;
+  complete: boolean;
+  lines: RecordLine[];
+}
+
+export interface ReceivingRecord {
+  id: string;
+  no: string;
+  status: "待开单";
+  time: string;
+  boxCount: number;
+  pairs: number;
+  shortCount: number;
+  completeOrders: number;
+  shortOrders: number;
+  missingOrders: number;
+  orders: RecordOrder[];
+}
+
+export interface DemoState {
+  orders: Order[];
+  records: ReceivingRecord[];
+  session: SessionBox[];
+}
