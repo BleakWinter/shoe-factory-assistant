@@ -38,8 +38,8 @@ export async function fetchShippingNoteTasks(params: ShippingNoteTaskQueryParams
   return normalizePage(data, params.page, params.size);
 }
 
-export async function fetchShippingNoteTask(id: number) {
-  const { data } = await request.get<ShippingNoteTask>(`/shipping-note-tasks/${id}`);
+export async function fetchShippingNoteTask(id: number, signal?: AbortSignal) {
+  const { data } = await request.get<ShippingNoteTask>(`/shipping-note-tasks/${id}`, { signal });
   return data;
 }
 
@@ -67,3 +67,14 @@ export async function deleteShippingNoteTask(id: number) {
 
 export const createShippingNote = createShippingNoteTask;
 export const fetchShippingNotes = fetchShippingNoteTasks as (params: ShippingNoteQueryParams) => Promise<PageResponse<ShippingNoteTask>>;
+
+export async function fetchOrderStyleShipments(
+  params: { key: string; orderNo?: string; customerId?: number; page: number; size: number },
+  signal?: AbortSignal,
+) {
+  const { data } = await request.get<PageResponse<ShippingNoteTask>>("/orders/styles/shipping-notes", {
+    params,
+    signal,
+  });
+  return data;
+}

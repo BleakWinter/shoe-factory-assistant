@@ -1,4 +1,4 @@
-import { ArrowRightOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { ArrowRightOutlined, FileTextOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { App, Button, Cascader, Form, Image, Input, Popover, Segmented, Select, Space, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -8,6 +8,8 @@ import type { DevelopmentNoOption, OrderRecord, OrderStyleQueryParams, OrderStyl
 import { orderStyleSearchParams, parseOrderStyleQuery } from "../utils/orderStyleFilters";
 import { useCustomers } from "../hooks/useCustomers";
 import ConfigurableTable from "../components/ConfigurableTable";
+import OrderStyleShipmentsDrawer from "../components/OrderStyleShipmentsDrawer";
+import type { StyleShipmentScope } from "../components/OrderStyleShipmentsDrawer";
 import "./orderStyleList.css";
 
 interface FilterValues {
@@ -58,6 +60,7 @@ export default function OrderStyleListPage() {
   const [form] = Form.useForm<FilterValues>();
   const [rows, setRows] = useState<OrderStyleRecord[]>([]);
   const [loading, setLoading] = useState(false);
+  const [shipmentScope, setShipmentScope] = useState<StyleShipmentScope | null>(null);
   const [developmentNoOptions, setDevelopmentNoOptions] = useState<DevelopmentNoOption[]>([]);
   const query = useMemo(() => parseOrderStyleQuery(searchParams), [searchParams]);
   const setQuery = useCallback((next: OrderStyleQueryParams | ((prev: OrderStyleQueryParams) => OrderStyleQueryParams)) => {
@@ -92,6 +95,7 @@ export default function OrderStyleListPage() {
   useEffect(() => {
     void loadStyles(query);
   }, [loadStyles, query]);
+  useEffect(() => { setShipmentScope(null); }, [query]);
   useEffect(() => {
     const developmentNoPaths = (query.developmentNos || "").split(",").filter(Boolean).map((value) => {
       const parts = value.split("-");
@@ -116,7 +120,7 @@ export default function OrderStyleListPage() {
 
   const columns = useMemo<ColumnsType<OrderStyleRecord>>(() => [
     {
-      title: "款号 / 开发编号", dataIndex: "developmentNo", width: 280,
+      title: "款号 / 开发编号", dataIndex: "developmentNo", width: 260,
       render: (value: string, row) => <div className="order-style-identity">
         {row.imageUrl
           ? <Image src={toAssetUrl(row.imageUrl)} width={44} height={44} className="order-style-thumbnail" preview={{ mask: "查看" }} />
@@ -124,16 +128,22 @@ export default function OrderStyleListPage() {
         <Typography.Text strong>{value || "款号未填写"}</Typography.Text>
       </div>,
     },
-    { title: "订单号", key: "orderNos", width: 400, render: (_, row) => <OrderTags row={row} /> },
-    { title: "总双数", dataIndex: "quantity", width: 120, align: "right", render: (value: number) => <span className="order-style-total">{formatCount(value)}</span> },
-    { title: "出货状态", key: "shipmentStatus", width: 130, align: "center", render: (_, row) => <ShipmentStatus row={row} /> },
+    { title: "订单号", key: "orderNos", width: 260, render: (_, row) => <OrderTags row={row} /> },
+    { title: "总双数", dataIndex: "quantity", width: 110, align: "right", render: (value: number) => <span className="order-style-total">{formatCount(value)}</span> },
+    { title: "出货状态", key: "shipmentStatus", width: 110, align: "center", render: (_, row) => <ShipmentStatus row={row} /> },
     {
-      title: "订单明细", key: "orders", width: 170, align: "center",
-      render: (_, row) => <Button type="link" icon={<ArrowRightOutlined />} onClick={() => {
-        const params = orderStyleSearchParams(query);
-        params.set("style", row.key);
-        navigate(`/order-styles/orders?${params}`);
-      }}>查看订单（{row.orderCount}）</Button>,
+      title: "相关单据", key: "orders", width: 290, align: "center",
+      render: (_, row) => <div className="order-style-document-actions">
+        <Button type="link" icon={<ArrowRightOutlined />} onClick={() => {
+          const params = orderStyleSearchParams(query);
+          params.set("style", row.key);
+          navigate(`/order-styles/orders?${params}`);
+        }}>查看订单（{row.orderCount}）</Button>
+        <Button type="link" icon={<FileTextOutlined />}
+          disabled={!row.orders.some((order) => order.shipmentStatus === "SHIPPED")}
+          onClick={() => setShipmentScope({ key: row.key, developmentNo: row.developmentNo,
+            customerId: query.customerId, orderNo: query.orderNo })}>查看出货单</Button>
+      </div>,
     },
   ], [navigate, query]);
 
@@ -171,5 +181,7 @@ export default function OrderStyleListPage() {
         pagination={{ current: query.page, pageSize: query.size, total, showSizeChanger: true, showTotal: (count) => `共 ${count} 个款号` }}
         onChange={(pagination) => setQuery((prev) => ({ ...prev, page: pagination.current ?? 1, size: pagination.pageSize ?? 20 }))} />
     </div>
+    {shipmentScope && <OrderStyleShipmentsDrawer key={JSON.stringify(shipmentScope)} scope={shipmentScope}
+      onClose={() => setShipmentScope(null)} />}
   </div>;
 }

@@ -1570,4 +1570,202 @@ class ReceivingRecordIntegrationTest {
             db.execute("SET QUERY_STATISTICS FALSE");
         }
     }
+
+    @Test
+    void styleShipmentsMatchExactDetailsAcrossPartsAndCustomers() throws Exception {
+        db.update("UPDATE order_record_detail SET development_no='A102' WHERE id IN (21,31)");
+        db.update("UPDATE order_packing_detail SET company_style_no='A102' WHERE id IN (121,131)");
+        db.update(
+            "INSERT INTO customer_config(id,code,name,recipient_name,input_mode,enabled) VALUES(2,'OTHER','其他厂','其他厂','EXCEL',1)"
+        );
+        db.update("UPDATE order_record SET customer_id=2,customer_name='其他厂' WHERE id=3");
+        long first = postJson(
+            "/api/shipping-note-tasks",
+            Map.of(
+                "shippingDate",
+                "2026-11-26",
+                "items",
+                List.of(
+                    Map.of("sourceDetailId", 11, "orderId", 1),
+                    Map.of("sourceDetailId", 12, "orderId", 1)
+                )
+            ),
+            200
+        )
+            .path("id")
+            .asLong();
+        long second = postJson(
+            "/api/shipping-note-tasks",
+            Map.of(
+                "shippingDate",
+                "2026-11-27",
+                "items",
+                List.of(Map.of("sourceDetailId", 21, "orderId", 2))
+            ),
+            200
+        )
+            .path("id")
+            .asLong();
+        long other = postJson(
+            "/api/shipping-note-tasks",
+            Map.of(
+                "shippingDate",
+                "2026-11-28",
+                "items",
+                List.of(Map.of("sourceDetailId", 31, "orderId", 3))
+            ),
+            200
+        )
+            .path("id")
+            .asLong();
+        // Association uses the source detail, never the head's fuzzy invoice/style display strings.
+        db.update(
+            "UPDATE shipping_note_task SET invoice_nos='OLD-SNAPSHOT',development_nos='OLD-SNAPSHOT' WHERE id=?",
+            first
+        );
+        db.update(
+            "INSERT INTO shipping_note_task_item(task_id,line_no,order_id,source_detail_id) VALUES(?,3,1,11)",
+            first
+        );
+        db.update(
+            "INSERT INTO shipping_note_task(id,task_no,customer_id,source_type) VALUES(90000,'MANUAL-MARK',1,3)"
+        );
+        db.update(
+            "INSERT INTO shipping_note_task_item(task_id,line_no,order_id,source_detail_id) VALUES(90000,1,1,11)"
+        );
+        var pageOne = json
+            .readTree(
+                mvc
+                    .perform(
+                        get("/api/orders/styles/shipping-notes")
+                            .param("key", "a102")
+                            .param("orderNo", "26251")
+                            .param("customerId", "1")
+                            .param("size", "1")
+                    )
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString()
+            )
+            .path("data");
+        assertThat(pageOne.path("total").asLong()).isEqualTo(2);
+        assertThat(pageOne.path("records")).hasSize(1);
+        assertThat(pageOne.path("records").get(0).path("id").asLong()).isEqualTo(second);
+        var pageTwo = json
+            .readTree(
+                mvc
+                    .perform(
+                        get("/api/orders/styles/shipping-notes")
+                            .param("key", "A102")
+                            .param("orderNo", "26251")
+                            .param("page", "2")
+                            .param("size", "1")
+                    )
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString()
+            )
+            .path("data");
+        assertThat(pageTwo.path("total").asLong()).isEqualTo(2);
+        assertThat(pageTwo.path("records").get(0).path("id").asLong()).isEqualTo(first);
+        var customerTwo = json
+            .readTree(
+                mvc
+                    .perform(
+                        get("/api/orders/styles/shipping-notes")
+                            .param("key", "A102")
+                            .param("customerId", "2")
+                    )
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString()
+            )
+            .path("data");
+        assertThat(customerTwo.path("total").asLong()).isEqualTo(1);
+        assertThat(customerTwo.path("records").get(0).path("id").asLong()).isEqualTo(other);
+        var otherStyle = json
+            .readTree(
+                mvc
+                    .perform(get("/api/orders/styles/shipping-notes").param("key", "A103"))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString()
+            )
+            .path("data");
+        assertThat(otherStyle.path("total").asLong()).isEqualTo(1);
+        assertThat(otherStyle.path("records").get(0).path("id").asLong()).isEqualTo(first);
+        mvc.perform(get("/api/orders/styles/shipping-notes").param("key", "A10")).andExpect(
+            status().isBadRequest()
+        );
+        mvc.perform(delete("/api/shipping-note-tasks/" + second)).andExpect(status().isOk());
+        assertThat(shipping.listForOrderDetails(List.of(21L), 1, 20).getTotal()).isZero();
+        assertThat(shipping.listForOrderDetails(List.of(11L), 1, 20).getRecords())
+            .extracting(r -> r.getId())
+            .containsExactly(first);
+    }
+
+    @Test
+    void styleShipmentsNeverReturnUnrelatedTasksForEmptyDetailScope() throws Exception {
+        postJson(
+            "/api/shipping-note-tasks",
+            Map.of("items", List.of(Map.of("sourceDetailId", 11, "orderId", 1))),
+            200
+        );
+        assertThat(shipping.listForOrderDetails(List.of(), 0, 1000).getRecords()).isEmpty();
+        assertThat(shipping.listForOrderDetails(List.of(), 0, 1000).getSize()).isEqualTo(100);
+        assertThat(shipping.listForOrderDetails(List.of(-1L, 0L), 1, 20).getTotal()).isZero();
+        var empty = json
+            .readTree(
+                mvc
+                    .perform(get("/api/orders/styles/shipping-notes").param("key", "A103"))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString()
+            )
+            .path("data");
+        assertThat(empty.path("total").asLong()).isZero();
+        assertThat(empty.path("records")).isEmpty();
+    }
+
+    @Test
+    void styleShipmentPaginationDoesNotLoadFullTasksOrCountDuplicateMatches() {
+        var tasks = new ArrayList<Object[]>();
+        var items = new ArrayList<Object[]>();
+        long base = 100000;
+        for (int i = 0; i < 1000; i++) {
+            tasks.add(new Object[] { base + i, "STYLE-HISTORY-" + i });
+            items.add(new Object[] { base + i, i % 2 == 0 ? 11 : 12 });
+        }
+        db.batchUpdate(
+            "INSERT INTO shipping_note_task(id,task_no,customer_id,source_type,shipping_date) VALUES(?,?,1,1,'2026-11-28')",
+            tasks
+        );
+        db.batchUpdate(
+            "INSERT INTO shipping_note_task_item(task_id,line_no,order_id,source_detail_id) VALUES(?,1,1,?)",
+            items
+        );
+        db.update(
+            "INSERT INTO shipping_note_task_item(task_id,line_no,order_id,source_detail_id) VALUES(?,2,1,11)",
+            base + 998
+        );
+        db.execute("SET QUERY_STATISTICS_MAX_ENTRIES 2000");
+        db.execute("SET QUERY_STATISTICS TRUE");
+        try {
+            long before = ledgerStatementCount();
+            var result = shipping.listForOrderDetails(List.of(11L, 11L), 2, 20);
+            assertThat(result.getTotal()).isEqualTo(500);
+            assertThat(result.getRecords()).hasSize(20);
+            assertThat(result.getRecords().get(0).getId()).isEqualTo(base + 958);
+            assertThat(result.getRecords()).allMatch(r -> r.getItems().isEmpty());
+            // Include connection/transaction setup in the constant budget, never per-task enrichment.
+            assertThat(ledgerStatementCount() - before).isLessThanOrEqualTo(5);
+        } finally {
+            db.execute("SET QUERY_STATISTICS FALSE");
+        }
+    }
 }

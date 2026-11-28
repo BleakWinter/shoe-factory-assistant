@@ -808,6 +808,34 @@ export default function ShippingNotePrintPage() {
     }
   };
 
+  const linkedPreviewTask = searchParams.get("previewTask");
+  useEffect(() => {
+    setPreviewTask(null);
+    if (!linkedPreviewTask) return;
+    const id = Number(linkedPreviewTask);
+    if (!/^[1-9]\d*$/.test(linkedPreviewTask) || !Number.isSafeInteger(id)) {
+      message.error("出货单编号无效");
+      return;
+    }
+    const controller = new AbortController();
+    setTaskActionLoadingId(id);
+    fetchShippingNoteTask(id, controller.signal)
+      .then((task) => {
+        if (controller.signal.aborted) return;
+        if (hasMissingPackingItems(task.items || [])) {
+          message.warning("出货单明细必须有对应的装箱单明细，不能预览打印");
+          return;
+        }
+        setPreviewPage(1);
+        setPreviewTask(task);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) message.error(error instanceof Error ? error.message : "出货单加载失败");
+      })
+      .finally(() => { if (!controller.signal.aborted) setTaskActionLoadingId(undefined); });
+    return () => controller.abort();
+  }, [linkedPreviewTask, message]);
+
   useEffect(() => {
     setPreviewPage((current) => Math.min(Math.max(current, 1), previewPageCount));
   }, [previewPageCount]);

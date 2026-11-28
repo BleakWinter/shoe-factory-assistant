@@ -175,6 +175,18 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
     }
 
     @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageResponse<ShippingNoteTaskResponse> listForOrderDetails(List<Long> detailIds, long page, long size) {
+        var requested = new Page<ShippingNoteTask>(Math.max(1, page), Math.min(Math.max(1, size), 100));
+        var ids = detailIds == null ? List.<Long>of() : detailIds.stream()
+                .filter(Objects::nonNull).filter(id -> id > 0).distinct().toList();
+        if (ids.isEmpty()) return PageResponse.from(requested, List.of());
+        var result = shippingNoteTaskMapper.selectForOrderDetails(requested, ids);
+        return PageResponse.from(result, result.getRecords().stream()
+                .map(task -> ShippingNoteTaskResponse.from(task, List.of())).toList());
+    }
+
+    @Override
     public ShippingNoteGeneratedSummaryResponse getGeneratedSummary(List<Long> orderIds) {
         List<Long> normalizedOrderIds = normalizeOrderIds(orderIds);
         if (normalizedOrderIds.isEmpty()) {

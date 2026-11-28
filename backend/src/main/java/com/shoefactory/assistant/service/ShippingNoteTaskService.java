@@ -22,6 +22,8 @@ public interface ShippingNoteTaskService {
             long size
     );
 
+    PageResponse<ShippingNoteTaskResponse> listForOrderDetails(List<Long> detailIds, long page, long size);
+
     ShippingNoteGeneratedSummaryResponse getGeneratedSummary(List<Long> orderIds);
 
     ShippingNoteTaskResponse getShippingNoteTask(Long id);
