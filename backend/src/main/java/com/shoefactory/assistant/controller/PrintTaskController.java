@@ -76,6 +76,18 @@ public class PrintTaskController {
                 .body(resource);
     }
 
+    @GetMapping("/{id}/original")
+    public ResponseEntity<UrlResource> taskOriginal(@PathVariable Long id) throws MalformedURLException {
+        var original = printTaskService.loadTaskOriginal(id);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(original.getMimeType()))
+                .contentLength(original.getSize())
+                .cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename(original.getOriginalName(), StandardCharsets.UTF_8).build().toString())
+                .body(new UrlResource(original.getPath().toUri()));
+    }
+
     @PatchMapping("/{id}/printed")
     public ApiResponse<PrintTaskResponse> markPrinted(@PathVariable Long id) {
         return ApiResponse.ok(printTaskService.markTaskPrinted(id));

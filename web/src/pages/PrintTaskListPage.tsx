@@ -1,5 +1,6 @@
 import {
   CheckCircleOutlined,
+  DownloadOutlined,
   InboxOutlined,
   PlusOutlined,
   PrinterOutlined,
@@ -9,10 +10,11 @@ import {
 import { App, Button, Modal, Popover, Select, Space, Table, Tag, Typography, Upload } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { UploadProps } from "antd";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { appendOrderFile, reuploadOrderFile, uploadOrderFile } from "../api/orderApi";
 import {
   fetchPrintTasks,
+  downloadPrintTaskOriginal,
   generatePrintTaskPreview,
   markPrintTaskPrinted,
   regeneratePrintTaskPreview,
@@ -208,6 +210,41 @@ export default function PrintTaskListPage() {
   const [previewLoading, setPreviewLoading] = useState<PrintType | "">("");
   const [regenerating, setRegenerating] = useState(false);
   const [markingPrinted, setMarkingPrinted] = useState<PrintType | "">("");
+  const [downloadingTaskId, setDownloadingTaskId] = useState<number | null>(null);
+  const downloadRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => downloadRequest.current?.abort(), []);
+  const downloadOriginal = useCallback(async (row: PrintTaskRow) => {
+    const task = row.orderTask || row.packingTask;
+    if (!task || downloadRequest.current) return;
+    const controller = new AbortController();
+    downloadRequest.current = controller;
+    setDownloadingTaskId(task.id);
+    try {
+      const result = await downloadPrintTaskOriginal(task.id, controller.signal);
+      if (controller.signal.aborted) return;
+      const url = URL.createObjectURL(result.blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = result.filename;
+      document.body.appendChild(anchor);
+      try {
+        anchor.click();
+      } finally {
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      message.success("原始 Excel 下载已开始");
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        message.error(error instanceof Error ? error.message : "下载失败，请重试");
+      }
+    } finally {
+      if (downloadRequest.current === controller) {
+        downloadRequest.current = null;
+        if (!controller.signal.aborted) setDownloadingTaskId(null);
+      }
+    }
+  }, [message]);
 
   const loadTasks = useCallback(async () => {
     // 刷新打印任务列表。上传成功后也会调用一次。
@@ -231,7 +268,7 @@ export default function PrintTaskListPage() {
     accept: ".xlsx,.xls",
     multiple: false,
     showUploadList: false,
-    disabled: uploading || appendingOrderId !== null || reuploadingOrderId !== null,
+    disabled: uploading || appendingOrderId !== null || reuploadingOrderId !== null || downloadingTaskId !== null,
     beforeUpload(file) {
       if (!isAllowedFile(file)) {
         message.error("请上传 xlsx 或 xls 订单文件");
@@ -263,7 +300,7 @@ export default function PrintTaskListPage() {
       accept: ".xlsx,.xls",
       multiple: false,
       showUploadList: false,
-      disabled: uploading || appendingOrderId !== null || reuploadingOrderId !== null,
+      disabled: uploading || appendingOrderId !== null || reuploadingOrderId !== null || downloadingTaskId !== null,
       beforeUpload(file) {
         if (!isAllowedFile(file)) {
           message.error("请上传 xlsx 或 xls 订单文件");
@@ -294,7 +331,7 @@ export default function PrintTaskListPage() {
         }
       },
     }),
-    [appendingOrderId, loadTasks, message, reuploadingOrderId, uploading],
+    [appendingOrderId, loadTasks, message, reuploadingOrderId, uploading, downloadingTaskId],
   );
 
   const buildAppendProps = useCallback(
@@ -302,7 +339,7 @@ export default function PrintTaskListPage() {
       accept: ".xlsx,.xls",
       multiple: false,
       showUploadList: false,
-      disabled: uploading || appendingOrderId !== null || reuploadingOrderId !== null,
+      disabled: uploading || appendingOrderId !== null || reuploadingOrderId !== null || downloadingTaskId !== null,
       beforeUpload(file) {
         if (!isAllowedFile(file)) {
           message.error("请上传 xlsx 或 xls 订单文件");
@@ -333,7 +370,7 @@ export default function PrintTaskListPage() {
         }
       },
     }),
-    [appendingOrderId, loadTasks, message, reuploadingOrderId, uploading],
+    [appendingOrderId, loadTasks, message, reuploadingOrderId, uploading, downloadingTaskId],
   );
 
   const rows = useMemo(() => buildPrintTaskRows(tasks), [tasks]);
@@ -491,7 +528,7 @@ export default function PrintTaskListPage() {
       {
         title: "操作",
         key: "actions",
-        width: 330,
+        width: 430,
         fixed: "right",
         render: (_, record) => (
           <Space size={8}>
@@ -502,10 +539,23 @@ export default function PrintTaskListPage() {
             >
               打印
             </Button>
+            <Button
+              icon={<DownloadOutlined />}
+              title="下载原始 Excel"
+              loading={downloadingTaskId === (record.orderTask || record.packingTask)?.id}
+              disabled={
+                !(record.orderTask || record.packingTask) || downloadingTaskId !== null ||
+                uploading || appendingOrderId !== null || reuploadingOrderId !== null
+              }
+              onClick={() => void downloadOriginal(record)}
+            >
+              下载
+            </Button>
             <Upload {...buildAppendProps(record)}>
               <Button
                 disabled={
                   !record.orderId ||
+                  downloadingTaskId !== null ||
                   uploading ||
                   reuploadingOrderId !== null ||
                   (appendingOrderId !== null && appendingOrderId !== record.orderId)
@@ -520,6 +570,7 @@ export default function PrintTaskListPage() {
               <Button
                 disabled={
                   !record.orderId ||
+                  downloadingTaskId !== null ||
                   uploading ||
                   appendingOrderId !== null ||
                   (reuploadingOrderId !== null && reuploadingOrderId !== record.orderId)
@@ -534,7 +585,7 @@ export default function PrintTaskListPage() {
         ),
       },
     ],
-    [appendingOrderId, buildAppendProps, buildReuploadProps, reuploadingOrderId, uploading],
+    [appendingOrderId, buildAppendProps, buildReuploadProps, reuploadingOrderId, uploading, downloadingTaskId, downloadOriginal],
   );
 
   return (
@@ -563,7 +614,7 @@ export default function PrintTaskListPage() {
             <Button
               type="primary"
               loading={uploading}
-              disabled={appendingOrderId !== null || reuploadingOrderId !== null}
+              disabled={appendingOrderId !== null || reuploadingOrderId !== null || downloadingTaskId !== null}
               icon={<InboxOutlined />}
             >
               上传订单 Excel
@@ -582,7 +633,7 @@ export default function PrintTaskListPage() {
           columns={columns}
           dataSource={filteredRows}
           pagination={{ pageSize: 20, showSizeChanger: false }}
-          scroll={{ x: 1050 }}
+          scroll={{ x: 1300 }}
           className="data-table"
         />
       </div>

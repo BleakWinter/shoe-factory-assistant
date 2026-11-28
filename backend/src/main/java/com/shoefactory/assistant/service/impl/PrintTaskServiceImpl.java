@@ -12,10 +12,13 @@ import com.shoefactory.assistant.mapper.OrderRecordMapper;
 import com.shoefactory.assistant.mapper.OrderSheetPrintTaskMapper;
 import com.shoefactory.assistant.service.PrintPreviewService;
 import com.shoefactory.assistant.service.PrintTaskService;
+import com.shoefactory.assistant.util.FileStorageUtil;
+import com.shoefactory.assistant.util.StoredFile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.List;
@@ -29,15 +32,18 @@ public class PrintTaskServiceImpl implements PrintTaskService {
     private final OrderSheetPrintTaskMapper orderSheetPrintTaskMapper;
     private final OrderRecordMapper orderRecordMapper;
     private final PrintPreviewService printPreviewService;
+    private final FileStorageUtil files;
 
     public PrintTaskServiceImpl(
             OrderSheetPrintTaskMapper orderSheetPrintTaskMapper,
             OrderRecordMapper orderRecordMapper,
-            PrintPreviewService printPreviewService
+            PrintPreviewService printPreviewService,
+            FileStorageUtil files
     ) {
         this.orderSheetPrintTaskMapper = orderSheetPrintTaskMapper;
         this.orderRecordMapper = orderRecordMapper;
         this.printPreviewService = printPreviewService;
+        this.files = files;
     }
 
     @Override
@@ -101,6 +107,35 @@ public class PrintTaskServiceImpl implements PrintTaskService {
     @Override
     public Path loadTaskPdf(Long id) {
         return printPreviewService.loadTaskPdf(getRequiredTask(id));
+    }
+
+    @Override
+    public StoredFile loadTaskOriginal(Long id) {
+        var task = getRequiredTask(id);
+        if (task.getOriginalFilePath() == null || task.getOriginalFilePath().isBlank()) {
+            throw new BusinessException("原始 Excel 路径为空，请重新上传订单");
+        }
+        var path = files.resolvePath(task.getOriginalFilePath());
+        if (!Files.isRegularFile(path) || !Files.isReadable(path)) {
+            throw new BusinessException("原始 Excel 文件不存在或不可读，请重新上传订单");
+        }
+        String extension = files.extractExtension(path.getFileName().toString());
+        if (!List.of("xlsx", "xls").contains(extension)) throw new BusinessException("原始文件不是 Excel 文件");
+        String filename = task.getOriginalFileName();
+        if (filename == null || filename.isBlank()) filename = path.getFileName().toString();
+        filename = filename.replace('\\', '/');
+        filename = filename.substring(filename.lastIndexOf('/') + 1).replaceAll("[\\p{Cntrl}]", "_").trim();
+        if (filename.isEmpty()) filename = "订单原稿." + extension;
+        String mimeType = "xlsx".equals(extension)
+                ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                : "application/vnd.ms-excel";
+        try {
+            long size = Files.size(path);
+            if (size == 0) throw new BusinessException("原始 Excel 文件为空，请重新上传订单");
+            return new StoredFile(filename, extension, mimeType, size, path);
+        } catch (java.io.IOException ex) {
+            throw new BusinessException("读取原始 Excel 失败，请重试", ex);
+        }
     }
 
     private OrderSheetPrintTask getRequiredTask(Long taskId) {
