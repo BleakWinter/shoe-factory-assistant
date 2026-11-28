@@ -200,13 +200,28 @@ export default function App() {
     }
   }, [session, requestId]);
   useEffect(() => () => detailAbort.current?.abort(), []);
+  const focusRefreshing = useRef(false);
   useEffect(() => {
     const refresh = () => {
-      if (!submittingRef.current) void loadData();
+      const editing = document.activeElement?.matches("input, textarea, [contenteditable='true']");
+      if (
+        document.visibilityState !== "visible" ||
+        editing ||
+        receiveSheet ||
+        submittingRef.current ||
+        orderPager.loading ||
+        recordPager.loading ||
+        focusRefreshing.current
+      )
+        return;
+      focusRefreshing.current = true;
+      void loadData().finally(() => {
+        focusRefreshing.current = false;
+      });
     };
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
-  }, [loadData]);
+  }, [loadData, receiveSheet, orderPager.loading, recordPager.loading]);
 
   useEffect(() => {
     return () => window.clearTimeout(toastTimer.current);
@@ -237,8 +252,8 @@ export default function App() {
     if (view.kind === "receiveResult") {
       return `result-${view.recordId}`;
     }
-    return `tab-${tab}-${tab === "orders" ? orderQuery : tab === "receiving" ? receiveQuery : recordSegment}`;
-  }, [tab, view, orderQuery, receiveQuery, recordSegment]);
+    return `tab-${tab}-${tab === "records" ? recordSegment : "list"}`;
+  }, [tab, view, recordSegment]);
 
   const switchTab = (next: Tab) => {
     setTab(next);

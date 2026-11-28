@@ -35,6 +35,7 @@ export function usePagedList<T extends { id: string | number }>({
     enabled,
     busy: false,
     failed: false,
+    refreshFailed: false,
     page: 0,
     total: 0,
     finished: false,
@@ -54,6 +55,7 @@ export function usePagedList<T extends { id: string | number }>({
       run.current.controller = controller;
       run.current.busy = true;
       run.current.failed = false;
+      run.current.refreshFailed = false;
       setState((current) => ({ ...current, loading: true, error: "" }));
       try {
         const data = await fetchPage(page, controller.signal);
@@ -96,32 +98,86 @@ export function usePagedList<T extends { id: string | number }>({
     },
     [fetchPage, onPage],
   );
-  const refresh = useCallback(async () => {
-    if (active.current.listKey !== listKey || active.current.enabled !== enabled) return;
-    run.current.controller?.abort();
-    const generation = run.current.generation + 1;
-    run.current = {
-      generation,
-      key: listKey,
-      enabled,
-      busy: false,
-      failed: false,
-      page: 0,
-      total: 0,
-      finished: false,
-      controller: undefined,
-    };
-    setState({
-      key: listKey,
-      items: [],
-      page: 0,
-      total: 0,
-      loading: enabled,
-      finished: false,
-      error: "",
-    });
-    if (enabled) await load(1, generation);
-  }, [listKey, enabled, load]);
+  const refresh = useCallback(
+    async (preserve = true) => {
+      if (active.current.listKey !== listKey || active.current.enabled !== enabled) return;
+      const previous = run.current;
+      previous.controller?.abort();
+      const keep = preserve && previous.key === listKey && previous.page > 0;
+      const generation = previous.generation + 1;
+      run.current = {
+        generation,
+        key: listKey,
+        enabled,
+        busy: keep,
+        failed: false,
+        refreshFailed: false,
+        page: keep ? previous.page : 0,
+        total: keep ? previous.total : 0,
+        finished: keep ? previous.finished : false,
+        controller: undefined,
+      };
+      setState((current) =>
+        keep
+          ? { ...current, loading: enabled, error: "" }
+          : {
+              key: listKey,
+              items: [],
+              page: 0,
+              total: 0,
+              loading: enabled,
+              finished: false,
+              error: "",
+            },
+      );
+      if (!enabled) return;
+      if (!keep) return load(1, generation);
+      const controller = new AbortController();
+      run.current.controller = controller;
+      const isCurrent = () =>
+        run.current.generation === generation &&
+        !controller.signal.aborted &&
+        active.current.enabled &&
+        run.current.key === active.current.listKey;
+      try {
+        const items = new Map<T["id"], T>();
+        let page = 0,
+          total = 0,
+          finished = false;
+        // Refresh only already loaded pages, without collapsing the visible list between responses.
+        for (let next = 1; next <= previous.page; next++) {
+          const data = await fetchPage(next, controller.signal);
+          if (!isCurrent()) return;
+          for (const item of data.records) items.set(item.id, item);
+          page = next;
+          total = data.total;
+          finished = !data.records.length || page * 20 >= total;
+          if (finished) break;
+        }
+        if (!isCurrent()) return;
+        const loaded = [...items.values()];
+        onPage(loaded);
+        run.current.page = page;
+        run.current.total = total;
+        run.current.finished = finished;
+        setState((current) => ({ ...current, items: loaded, page, total, finished }));
+      } catch (error) {
+        if (!isCurrent()) return;
+        run.current.failed = true;
+        run.current.refreshFailed = true;
+        setState((current) => ({
+          ...current,
+          error: error instanceof Error ? error.message : "刷新失败",
+        }));
+      } finally {
+        if (run.current.generation === generation) {
+          run.current.busy = false;
+          setState((current) => ({ ...current, loading: false }));
+        }
+      }
+    },
+    [listKey, enabled, load, fetchPage, onPage],
+  );
   useEffect(() => {
     run.current.controller?.abort();
     run.current.generation++;
@@ -135,7 +191,7 @@ export function usePagedList<T extends { id: string | number }>({
       error: "",
     }));
     if (!enabled) return;
-    const timer = window.setTimeout(() => void refresh(), debounceMs);
+    const timer = window.setTimeout(() => void refresh(false), debounceMs);
     return () => {
       window.clearTimeout(timer);
       run.current.controller?.abort();
@@ -157,7 +213,8 @@ export function usePagedList<T extends { id: string | number }>({
     await load(current.page + 1, current.generation);
   }, [enabled, listKey, load]);
   const retry = useCallback(async () => {
-    if (!run.current.page) return refresh();
+    if (run.current.refreshFailed) return refresh();
+    if (!run.current.page) return refresh(false);
     run.current.failed = false;
     await loadNext();
   }, [refresh, loadNext]);

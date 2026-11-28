@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Order, ReceivingRecord } from "../types";
 import { lineReceiveLabel, lineReceiving, orderStats, orderStatus, tagTone } from "../lib/orders";
-import { SearchIcon } from "../components/Icons";
+import { SearchInput } from "../components/SearchInput";
 import { InfiniteScroll } from "../components/InfiniteScroll";
 import { Tag } from "../components/Tag";
 
@@ -76,15 +76,7 @@ export function ReceivingPage({
   if (!keyword) {
     return (
       <>
-        <label className="search">
-          <SearchIcon size={16} />
-          <input
-            value={query}
-            placeholder="输入箱号或订单号"
-            inputMode="search"
-            onChange={(event) => onQueryChange(event.target.value)}
-          />
-        </label>
+        <SearchInput value={query} placeholder="输入箱号或订单号" onChange={onQueryChange} />
         <div className="hintcard">
           箱子是乱放的：拿起一箱，输箱号就能找到它属于哪张单。
           <br />
@@ -109,22 +101,13 @@ export function ReceivingPage({
           ))}
         </div>
         <div className="empty">输箱号或订单号开始收货</div>
-        {pager}
       </>
     );
   }
 
   return (
     <>
-      <label className="search">
-        <SearchIcon size={16} />
-        <input
-          value={query}
-          placeholder="输入箱号或订单号"
-          inputMode="search"
-          onChange={(event) => onQueryChange(event.target.value)}
-        />
-      </label>
+      <SearchInput value={query} placeholder="输入箱号或订单号" onChange={onQueryChange} />
 
       {result.orderMatches.map((order) => {
         const stats = orderStats(order);

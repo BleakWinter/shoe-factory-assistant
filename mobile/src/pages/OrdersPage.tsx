@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { Order, ReceivingRecord } from "../types";
 import { orderStats, orderStatus, tagTone } from "../lib/orders";
-import { SearchIcon } from "../components/Icons";
+import { SearchInput } from "../components/SearchInput";
 import { Tag } from "../components/Tag";
 
 interface OrdersPageProps {
@@ -37,15 +37,7 @@ export function OrdersPage({
 
   return (
     <>
-      <label className="search">
-        <SearchIcon size={16} />
-        <input
-          value={query}
-          placeholder="搜索单号 / 客户 / 开发编号"
-          inputMode="search"
-          onChange={(event) => onQueryChange(event.target.value)}
-        />
-      </label>
+      <SearchInput value={query} placeholder="搜索单号 / 客户 / 开发编号" onChange={onQueryChange} />
 
       {filteredOrders.length === 0 ? (
         <div className="empty">{loading ? "正在查找订单…" : "没有匹配的订单"}</div>
