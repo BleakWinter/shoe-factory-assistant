@@ -97,13 +97,13 @@ export function orderStatus(order: Order, records: ReceivingRecord[]) {
   if (order.receivingError) return "待修正";
   const stats = orderStats(order);
   if (stats.totalBoxes === 0) return "待装箱单";
-  if (records.some((record) => record.shippedOrderIds?.includes(order.id))) return "已开单";
+  if (records.some((record) => record.status !== "已取消" && record.shippedOrderIds?.includes(order.id))) return "已开单";
   if (stats.shortBoxes > 0) return "未满";
   if (stats.missingBoxes > 0) {
     return "待满箱";
   }
   const hasRecord = records.some((record) =>
-    record.orders.some((recordOrder) => recordOrder.id === order.id),
+    record.status !== "已取消" && record.orders.some((recordOrder) => recordOrder.id === order.id),
   );
   if (hasRecord) {
     return "待开单";

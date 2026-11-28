@@ -20,6 +20,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 /** 每条记录保存本批实收；订单的齐套状态汇总历次收货，避免跨批次重复收/重复出。 */
 @Service
@@ -168,7 +169,7 @@ public class ReceivingRecordService {
     private Map<String, Received> received(long orderId) {
         var result = new LinkedHashMap<String, Received>();
         db.query(
-            "SELECT * FROM receiving_record_box WHERE order_id=? AND received=1 ORDER BY id",
+            "SELECT b.* FROM receiving_record_box b JOIN receiving_record r ON r.id=b.record_id WHERE b.order_id=? AND b.received=1 AND r.status<>'CANCELLED' ORDER BY b.id",
             rs -> {
                 String k = key(rs.getString("carton_no"));
                 var item = new Received(
@@ -234,12 +235,15 @@ public class ReceivingRecordService {
 
     private Long replay(String requestId, String hash) {
         var found = db.queryForList(
-            "SELECT id, request_hash FROM receiving_record WHERE request_id=? FOR UPDATE",
+            "SELECT id, request_hash, status FROM receiving_record WHERE request_id=? FOR UPDATE",
             requestId
         );
         if (found.isEmpty()) return null;
         if (!hash.equals(found.get(0).get("request_hash"))) throw new BusinessException(
             "同一收货请求号不能用于不同的收货内容"
+        );
+        if ("CANCELLED".equals(found.get(0).get("status"))) throw new BusinessException(
+            "这次收货已取消，请刷新后重新收货"
         );
         return ((Number) found.get(0).get("id")).longValue();
     }
@@ -347,7 +351,9 @@ public class ReceivingRecordService {
         var rows = db.queryForList("SELECT * FROM receiving_record WHERE id=?", id);
         if (rows.isEmpty()) throw new BusinessException("收货记录不存在：" + id);
         var head = rows.get(0);
+        if ("CANCELLED".equals(head.get("status"))) return cancelledRecord(id, head);
         var result = new ArrayList<Order>();
+        boolean cancellable = true;
         var shipped = new ArrayList<Long>();
         for (long orderId : recordOrders(id)) {
             var order = order(orderId);
@@ -393,6 +399,7 @@ public class ReceivingRecordService {
                 .toList();
             result.add(new Order(orderId, order.getOrderNo(), order.getCustomerName(), view));
             if (shipped(orderId)) shipped.add(orderId);
+            if (hasShipping(orderId)) cancellable = false;
         }
         return new Record(
             id,
@@ -404,8 +411,114 @@ public class ReceivingRecordService {
             ((Number) head.get("received_pairs")).intValue(),
             ((Number) head.get("short_box_count")).intValue(),
             shipped,
-            result
+            result,
+            false,
+            cancellable
         );
+    }
+
+
+    private Record cancelledRecord(long recordId, Map<String, Object> head) {
+        var result = new ArrayList<Order>();
+        for (long orderId : recordOrders(recordId)) {
+            var rows = db.queryForList(
+                "SELECT * FROM receiving_record_box WHERE record_id=? AND order_id=? ORDER BY id",
+                recordId,
+                orderId
+            );
+            var boxes = new LinkedHashMap<Long, List<Box>>();
+            var developmentNos = new HashMap<Long, String>();
+            for (var row : rows) {
+                long boxId = ((Number) row.get("id")).longValue();
+                long detailId =
+                    row.get("order_detail_id") == null
+                        ? -boxId
+                        : ((Number) row.get("order_detail_id")).longValue();
+                boolean received = ((Number) row.get("received")).intValue() == 1;
+                developmentNos.putIfAbsent(detailId, clean((String) row.get("development_no")));
+                boxes
+                    .computeIfAbsent(detailId, k -> new ArrayList<>())
+                    .add(
+                        new Box(
+                            boxId,
+                            (String) row.get("carton_no"),
+                            ((Number) row.get("expected_pairs")).intValue(),
+                            ((Number) row.get("actual_pairs")).intValue(),
+                            received,
+                            (String) row.get("short_reason"),
+                            time(row.get("received_at")),
+                            received ? recordId : null
+                        )
+                    );
+            }
+            var order = orders.selectById(orderId);
+            result.add(
+                new Order(
+                    orderId,
+                    order == null ? (String) rows.get(0).get("order_no") : order.getOrderNo(),
+                    order == null ? "" : order.getCustomerName(),
+                    boxes
+                        .entrySet()
+                        .stream()
+                        .map(e ->
+                            new Line(
+                                orderId + "-" + e.getKey(),
+                                developmentNos.get(e.getKey()),
+                                e.getKey() > 0 ? e.getKey() : null,
+                                null,
+                                e.getValue()
+                            )
+                        )
+                        .toList()
+                )
+            );
+        }
+        return new Record(
+            recordId,
+            (String) head.get("record_no"),
+            (String) head.get("operator"),
+            time(head.get("finished_at")),
+            time(head.get("created_at")),
+            ((Number) head.get("received_box_count")).intValue(),
+            ((Number) head.get("received_pairs")).intValue(),
+            ((Number) head.get("short_box_count")).intValue(),
+            List.of(),
+            result,
+            true,
+            false
+        );
+    }
+
+    private void requireActive(long recordId) {
+        var status = db.queryForList(
+            "SELECT status FROM receiving_record WHERE id=?",
+            String.class,
+            recordId
+        );
+        if (status.isEmpty()) throw new BusinessException("收货记录不存在：" + recordId);
+        if ("CANCELLED".equals(status.get(0))) throw new BusinessException(
+            "收货记录已取消，不能补满或开出货单"
+        );
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Record cancel(long recordId) {
+        // Follow the same order-lock order as receipt, filling and shipping operations.
+        var ids = recordOrders(recordId);
+        lockOrders(ids);
+        var rows = db.queryForList(
+            "SELECT status FROM receiving_record WHERE id=? FOR UPDATE",
+            String.class,
+            recordId
+        );
+        if (rows.isEmpty()) throw new BusinessException("收货记录不存在：" + recordId);
+        if ("CANCELLED".equals(rows.get(0))) return get(recordId);
+        for (long id : ids)
+            if (hasShipping(id)) throw new BusinessException(
+                "这条记录涉及已开出货单的订单，请先在 PC 处理对应出货单，再取消收货"
+            );
+        db.update("UPDATE receiving_record SET status='CANCELLED' WHERE id=?", recordId);
+        return get(recordId);
     }
 
     private static LocalDateTime time(Object value) {
@@ -470,6 +583,7 @@ public class ReceivingRecordService {
     }
 
     private static String status(Record r) {
+        if (r.cancelled()) return "已取消";
         return !r.orders().isEmpty() && r.shippedOrderIds().size() == r.orders().size()
             ? "已完成"
             : r.shippedOrderIds().isEmpty()
@@ -492,6 +606,7 @@ public class ReceivingRecordService {
     @Transactional
     public Record fill(long recordId, Fill request) {
         lockOrders(List.of(request.orderId()));
+        requireActive(recordId);
         if (!recordOrders(recordId).contains(request.orderId())) throw new BusinessException(
             "订单不属于该收货记录"
         );
@@ -546,6 +661,7 @@ public class ReceivingRecordService {
 
     /** Called after acquiring the same order locks used by receiving and manual shipping. */
     public void validateShipping(long recordId, List<Long> orderIds, List<OrderRecordDetail> selected) {
+        requireActive(recordId);
         if (
             orderIds == null || orderIds.stream().anyMatch(id -> id == null || id <= 0)
         ) throw new BusinessException("收货订单选择不合法");
@@ -634,7 +750,9 @@ public class ReceivingRecordService {
                 )
             );
         for (long id : affected) {
-            String status = status(get(id));
+            var record = get(id);
+            if (record.cancelled()) continue;
+            String status = status(record);
             db.update(
                 "UPDATE receiving_record SET status=? WHERE id=?",
                 status.equals("已完成")

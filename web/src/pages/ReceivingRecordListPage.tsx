@@ -34,6 +34,7 @@ const statusOptions = [
   { value: "待开单", label: "待开单" },
   { value: "部分开单", label: "部分开单" },
   { value: "已完成", label: "已完成" },
+  { value: "已取消", label: "已取消" },
 ];
 
 export default function ReceivingRecordListPage() {

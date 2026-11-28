@@ -58,7 +58,9 @@ public final class ReceivingDtos {
         int receivedPairs,
         int shortBoxCount,
         List<Long> shippedOrderIds,
-        List<Order> orders
+        List<Order> orders,
+        boolean cancelled,
+        boolean cancellable
     ) {}
 
     public record Draft(

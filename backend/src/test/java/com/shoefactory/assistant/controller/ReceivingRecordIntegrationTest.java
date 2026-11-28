@@ -362,6 +362,202 @@ class ReceivingRecordIntegrationTest {
         }
     }
 
+
+    @Test
+    void cancellingOneBatchRestoresOnlyItsBoxesAndRejectsOldRetries() throws Exception {
+        var body = receipt(
+            "cancel-batch-01",
+            List.of(box(1, "001", 10, ""), box(3, "001", 10, ""))
+        );
+        long first = postJson("/api/receiving-records", body, 200).path("id").asLong();
+        long second = postJson(
+            "/api/receiving-records",
+            receipt("cancel-batch-02", List.of(box(1, "002", 7, "缺码"))),
+            200
+        )
+            .path("id")
+            .asLong();
+        var cancelled = postJson("/api/receiving-records/" + first + "/cancel", Map.of(), 200);
+        assertThat(cancelled.path("cancelled").asBoolean()).isTrue();
+        assertThat(cancelled.path("cancellable").asBoolean()).isFalse();
+        assertThat(cancelled.path("receivedBoxCount").asInt()).isEqualTo(2);
+        assertThat(
+            postJson("/api/receiving-records/" + first + "/cancel", Map.of(), 200)
+        ).isEqualTo(cancelled);
+        assertThat(receiving.get(second).receivedPairs()).isEqualTo(7);
+        var order = receiving
+            .mobileOrders("26251", 1, 100)
+            .getRecords()
+            .stream()
+            .filter(o -> o.id() == 1)
+            .findFirst()
+            .orElseThrow();
+        var boxes = order
+            .lines()
+            .stream()
+            .flatMap(l -> l.boxes().stream())
+            .toList();
+        assertThat(
+            boxes
+                .stream()
+                .filter(b -> b.no().equals("001"))
+                .findFirst()
+                .orElseThrow()
+                .receivedAt()
+        ).isNull();
+        assertThat(
+            boxes
+                .stream()
+                .filter(b -> b.no().equals("002"))
+                .findFirst()
+                .orElseThrow()
+                .receivedAt()
+        ).isNotNull();
+        assertThat(receiving.list(null, "已取消", null, null, 1, 20).getRecords()).hasSize(1);
+        postJson("/api/receiving-records", body, 400);
+        postJson(
+            "/api/receiving-records/" + first + "/shipping-draft",
+            Map.of("orderIds", List.of(1)),
+            400
+        );
+        mvc.perform(
+            put("/api/receiving-records/" + first + "/boxes/fill")
+                .contentType("application/json")
+                .content("{\"orderId\":1,\"cartonNo\":\"002\"}")
+        ).andExpect(status().isBadRequest());
+        postJson(
+            "/api/receiving-records",
+            receipt("cancel-batch-03", List.of(box(1, "001", 10, ""), box(3, "001", 10, ""))),
+            200
+        );
+        assertThat(
+            db.queryForObject(
+                "SELECT COUNT(*) FROM receiving_record_box WHERE record_id=? AND received=1",
+                Integer.class,
+                first
+            )
+        ).isEqualTo(2);
+    }
+
+    @Test
+    void cancelledHistorySurvivesChangedPackingAndNeverReactivatesOnNewShipment() throws Exception {
+        long cancelled = fullReceipt();
+        receiving.cancel(cancelled);
+        db.update("UPDATE order_packing_detail SET company_style_no='WRONG' WHERE id=111");
+        assertThat(
+            receiving.get(cancelled).orders().get(0).lines().get(0).developmentNo()
+        ).isEqualTo("A102");
+        assertThat(receiving.get(cancelled).orders().get(0).lines().get(0).boxes()).hasSize(2);
+        db.update("UPDATE order_packing_detail SET company_style_no='A102' WHERE id=111");
+        long next = fullReceipt();
+        postJson(
+            "/api/shipping-note-tasks",
+            shipment(next, "after-cancel-ship", List.of(11L, 12L)),
+            200
+        );
+        assertThat(
+            db.queryForObject(
+                "SELECT status FROM receiving_record WHERE id=?",
+                String.class,
+                cancelled
+            )
+        ).isEqualTo("CANCELLED");
+        assertThat(receiving.get(cancelled).cancelled()).isTrue();
+        assertThat(receiving.get(next).cancellable()).isFalse();
+    }
+
+    @Test
+    void shippingFromAnotherBatchBlocksCancellationUntilShipmentIsRemoved() throws Exception {
+        long first = postJson(
+            "/api/receiving-records",
+            receipt("linked-batch-01", List.of(box(1, "001", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        long second = postJson(
+            "/api/receiving-records",
+            receipt("linked-batch-02", List.of(box(1, "002", 10, ""), box(1, "003", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        long task = postJson(
+            "/api/shipping-note-tasks",
+            shipment(second, "linked-cancel-ship", List.of(11L, 12L)),
+            200
+        )
+            .path("id")
+            .asLong();
+        assertThat(receiving.get(first).cancellable()).isFalse();
+        postJson("/api/receiving-records/" + first + "/cancel", Map.of(), 400);
+        mvc.perform(delete("/api/shipping-note-tasks/" + task)).andExpect(status().isOk());
+        assertThat(receiving.get(first).cancellable()).isTrue();
+        postJson("/api/receiving-records/" + first + "/cancel", Map.of(), 200);
+    }
+
+    @Test
+    void partialManualShipmentAlsoBlocksCancellation() throws Exception {
+        long record = fullReceipt();
+        postJson(
+            "/api/shipping-note-tasks",
+            Map.of(
+                "recipientName",
+                "达为鞋业",
+                "shippingDate",
+                "2026-11-28",
+                "items",
+                List.of(Map.of("sourceDetailId", 11))
+            ),
+            200
+        );
+        assertThat(receiving.get(record).shippedOrderIds()).isEmpty();
+        assertThat(receiving.get(record).cancellable()).isFalse();
+        postJson("/api/receiving-records/" + record + "/cancel", Map.of(), 400);
+        assertThat(receiving.get(record).cancelled()).isFalse();
+    }
+
+    @Test
+    void cancellationAndShippingCannotBothCommit() throws Exception {
+        long record = fullReceipt();
+        var pool = Executors.newFixedThreadPool(2);
+        var start = new CountDownLatch(1);
+        try {
+            var cancel = pool.submit(() -> {
+                start.await();
+                try {
+                    receiving.cancel(record);
+                    return true;
+                } catch (com.shoefactory.assistant.common.BusinessException e) {
+                    return false;
+                }
+            });
+            var ship = pool.submit(() -> {
+                start.await();
+                var request = json.convertValue(
+                    shipment(record, "cancel-ship-race", List.of(11L, 12L)),
+                    com.shoefactory.assistant.dto.ShippingNoteCreateRequest.class
+                );
+                try {
+                    shipping.createShippingNoteTask(request);
+                    return true;
+                } catch (com.shoefactory.assistant.common.BusinessException e) {
+                    return false;
+                }
+            });
+            start.countDown();
+            boolean cancelled = cancel.get(20, TimeUnit.SECONDS),
+                shipped = ship.get(20, TimeUnit.SECONDS);
+            assertThat(cancelled).isNotEqualTo(shipped);
+            assertThat(receiving.get(record).cancelled()).isEqualTo(cancelled);
+            assertThat(
+                db.queryForObject("SELECT COUNT(*) FROM shipping_note_task", Integer.class)
+            ).isEqualTo(shipped ? 1 : 0);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     @Test
     void optionalOrderFieldsAreSafeForMobileSearch() throws Exception {
         db.update("UPDATE order_record SET order_no=NULL,customer_name=NULL WHERE id=1");

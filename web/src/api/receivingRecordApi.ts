@@ -44,3 +44,8 @@ export async function fetchReceivingShippingDraft(recordId: number, orderIds: nu
   );
   return data;
 }
+
+export async function cancelReceivingRecord(id: number) {
+  const { data } = await request.post<ReceivingRecord>(`/receiving-records/${id}/cancel`);
+  return data;
+}

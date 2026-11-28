@@ -51,6 +51,11 @@ public class ReceivingRecordController {
         return ApiResponse.ok(service.get(id));
     }
 
+    @PostMapping("/receiving-records/{id}/cancel")
+    public ApiResponse<Record> cancel(@PathVariable long id) {
+        return ApiResponse.ok(service.cancel(id));
+    }
+
     @PutMapping("/receiving-records/{id}/boxes/fill")
     public ApiResponse<Record> fill(@PathVariable long id, @Valid @RequestBody Fill fill) {
         return ApiResponse.ok(service.fill(id, fill));

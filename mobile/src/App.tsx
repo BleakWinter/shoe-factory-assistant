@@ -12,7 +12,7 @@ import type {
   View,
 } from "./types";
 import { findBox, findOrder, nowTime } from "./lib/orders";
-import { applySession, loadWorkshop, submitReceipt } from "./api/workshop";
+import { applySession, cancelReceipt, loadWorkshop, submitReceipt } from "./api/workshop";
 import { PhoneShell } from "./components/PhoneShell";
 import { ReceiveSheet } from "./components/ReceiveSheet";
 import { RecordView } from "./components/RecordView";
@@ -322,6 +322,33 @@ export default function App() {
     }
   };
 
+  const cancelReceiving = async (record: ReceivingRecord) => {
+    if (submittingRef.current || record.status === "已取消") return;
+    if (
+      !window.confirm(
+        `取消收货记录 ${record.no}？\n本次收货的 ${record.boxCount} 箱将恢复为未收，可重新收货。原记录会保留为“已取消”。`,
+      )
+    )
+      return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const cancelled = await cancelReceipt(record.id);
+      setRecords((current) => current.map((item) => (item.id === cancelled.id ? cancelled : item)));
+      setTab("records");
+      setView({ kind: "recordDetail", recordId: record.id });
+      await loadData();
+      showToast("收货已取消，可重新收货");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "取消失败，请重试";
+      setLoadError(message);
+      showToast(message);
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
   const finishReceiving = () => {
     setSession([]);
     setView({ kind: "list" });
@@ -379,6 +406,8 @@ export default function App() {
       <RecordView
         record={currentRecord}
         mode={view.kind === "receiveResult" ? "result" : "detail"}
+        cancelling={submitting}
+        onCancel={() => void cancelReceiving(currentRecord)}
       />
     ) : (
       <div className="empty">收货记录不存在</div>

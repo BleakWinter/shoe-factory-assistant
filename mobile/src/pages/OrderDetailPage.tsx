@@ -203,7 +203,7 @@ export function OrderDetailPage({
                 >
                   <div className="row">
                     <span className="orderno record-no">{record.no}</span>
-                    <Tag tone="blue">待开单</Tag>
+                    <Tag tone={record.status === "已取消" ? "gray" : "blue"}>{record.status}</Tag>
                   </div>
                   <div className="meta">
                     {record.time} · {record.boxCount} 箱 · {record.pairs} 双

@@ -923,3 +923,8 @@ button:disabled {
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
+
+.btn.danger {
+  color: #b42318;
+  border-color: #e5ada7;
+}

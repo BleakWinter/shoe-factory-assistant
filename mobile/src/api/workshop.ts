@@ -25,23 +25,25 @@ interface ServerRecord {
   receivedPairs: number;
   shortBoxCount: number;
   shippedOrderIds: number[];
+  cancelled?: boolean;
+  cancellable?: boolean;
   orders: ServerOrder[];
 }
 interface Page<T> {
   records: T[];
   total: number;
 }
-async function request<T>(url: string, body?: unknown): Promise<T> {
-  const response = await fetch(
-    `/api${url}`,
-    body === undefined
-      ? undefined
-      : {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        },
-  );
+async function request<T>(
+  url: string,
+  body?: unknown,
+  method = body === undefined ? "GET" : "POST",
+): Promise<T> {
+  const response = await fetch(`/api${url}`, {
+    method,
+    ...(body === undefined
+      ? {}
+      : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  });
   const result = (await response.json()) as { success: boolean; message?: string; data: T };
   if (!response.ok || !result.success) throw new Error(result.message || "请求失败");
   return result.data;
@@ -97,8 +99,10 @@ function toRecord(record: ServerRecord): ReceivingRecord {
   return {
     id: String(record.id),
     no: record.recordNo,
-    status:
-      record.shippedOrderIds.length === orders.length && orders.length > 0
+    cancellable: record.cancellable ?? (!record.cancelled && !record.shippedOrderIds.length),
+    status: record.cancelled
+      ? "已取消"
+      : record.shippedOrderIds.length === orders.length && orders.length > 0
         ? "已完成"
         : record.shippedOrderIds.length
           ? "部分开单"
@@ -107,9 +111,11 @@ function toRecord(record: ServerRecord): ReceivingRecord {
     boxCount: record.receivedBoxCount,
     pairs: record.receivedPairs,
     shortCount: record.shortBoxCount,
-    completeOrders: orders.filter((order) => order.complete).length,
-    missingOrders: orders.filter((order) => order.missingBoxes > 0).length,
-    shortOrders: orders.filter((order) => !order.missingBoxes && order.shortBoxes > 0).length,
+    completeOrders: record.cancelled ? 0 : orders.filter((order) => order.complete).length,
+    missingOrders: record.cancelled ? 0 : orders.filter((order) => order.missingBoxes > 0).length,
+    shortOrders: record.cancelled
+      ? 0
+      : orders.filter((order) => !order.missingBoxes && order.shortBoxes > 0).length,
     shippedOrderIds: record.shippedOrderIds,
     orders,
   };
@@ -133,6 +139,15 @@ export async function submitReceipt(requestId: string, boxes: SessionBox[], oper
         shortReason: box.shortReason,
       })),
     }),
+  );
+}
+export async function cancelReceipt(recordId: string) {
+  return toRecord(
+    await request<ServerRecord>(
+      `/receiving-records/${encodeURIComponent(recordId)}/cancel`,
+      undefined,
+      "POST",
+    ),
   );
 }
 export function applySession(orders: Order[], session: SessionBox[]): Order[] {

@@ -174,6 +174,12 @@ try {
   console.log(
     "PASS PC fill, whole-order editor, part isolation and mobile/PC shared shipping status",
   );
+  await mobile.locator(".card.tap").filter({ hasText: first.recordNo }).click();
+  assert.equal(await mobile.getByRole("button", { name: "取消收货", exact: true }).isDisabled(), true);
+  await mobile.getByRole("button", { name: "记录", exact: true }).click();
+  await pc.goto(`${webUrl}/receiving-records/${first.id}`);
+  assert.equal(await pc.getByRole("button", { name: "取消收货", exact: true }).isDisabled(), true);
+
 
   await pc.goto(`${webUrl}/tasks/shipping-note`);
   const task = pc.locator(".ant-table-row").filter({ hasText: "26251" });
@@ -218,6 +224,41 @@ try {
   assert.equal((await api("/receiving-records")).total, 2);
   assert.deepEqual(errors, []);
   console.log("PASS original manual editor remains available; no browser runtime errors");
+
+  await mobile.getByRole("button", { name: "记录", exact: true }).click();
+  await mobile.locator(".card.tap").filter({ hasText: first.recordNo }).click();
+  mobile.once("dialog", dialog => dialog.dismiss());
+  await mobile.getByRole("button", { name: "取消收货", exact: true }).click();
+  assert.equal((await api(`/receiving-records/${first.id}`)).cancelled, false);
+  const cancelFirst = mobile.waitForResponse(r => r.url().endsWith(`/receiving-records/${first.id}/cancel`));
+  mobile.once("dialog", dialog => dialog.accept());
+  await mobile.getByRole("button", { name: "取消收货", exact: true }).click();
+  assert.equal((await (await cancelFirst).json()).data.cancelled, true);
+  await hasText(mobile, "这张收货记录已取消。以下保留取消前的内容，不再计入当前收货数量。");
+  assert.equal(await mobile.getByRole("button", { name: "取消收货", exact: true }).count(), 0);
+  const stock = (await api("/workshop/orders")).records.find(o => o.id === 1);
+  assert.deepEqual(stock.lines.flatMap(l => l.boxes).filter(b => b.receivedAt).map(b => b.no), ["003"]);
+  await pc.goto(`${webUrl}/receiving-records/${first.id}`);
+  await pc.getByText("已取消", { exact: true }).first().waitFor();
+  assert.equal(await pc.getByRole("button", { name: "标记补满", exact: true }).count(), 0);
+  assert.equal(await pc.locator(".receiving-action-bar").getByRole("button", { name: /开出货单/ }).isDisabled(), true);
+  await pc.goto(`${webUrl}/receiving-records/${second.id}`);
+  await pc.getByRole("button", { name: "取消收货", exact: true }).click();
+  const cancelSecond = pc.waitForResponse(r => r.url().endsWith(`/receiving-records/${second.id}/cancel`));
+  await pc.locator(".ant-modal-confirm").getByRole("button", { name: "取消收货", exact: true }).click();
+  assert.equal((await (await cancelSecond).json()).data.cancelled, true);
+  await pc.getByText("已取消", { exact: true }).first().waitFor();
+  await mobile.getByRole("button", { name: "记录", exact: true }).click();
+  await mobile.getByRole("button", { name: "收货", exact: true }).click();
+  await receiveBox("26251", "001");
+  const replacement = await finishReceipt();
+  assert.equal(replacement.receivedBoxCount, 1);
+  assert.equal((await api(`/receiving-records/${first.id}`)).cancelled, true);
+  await mobile.screenshot({ path: `${output}/mobile-cancel-and-receive.png`, fullPage: true });
+  await pc.screenshot({ path: `${output}/pc-cancelled.png`, fullPage: true });
+  assert.deepEqual(errors, []);
+  console.log("PASS mobile/PC cancellation, confirmation dismissal, split-batch stock isolation, shipment guards, cancelled history and receiving again");
+
 } catch (error) {
   await mobile.screenshot({ path: `${output}/mobile-failure.png`, fullPage: true });
   await pc.screenshot({ path: `${output}/pc-failure.png`, fullPage: true });

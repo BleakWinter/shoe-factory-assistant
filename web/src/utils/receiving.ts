@@ -55,12 +55,18 @@ export function getOrderStats(order: ReceivingRecordOrder) {
 export function getOrderStatus(
   order: ReceivingRecordOrder,
   shippedOrderIds: number[],
+  cancelled = false,
 ): ReceivingOrderStatus {
+  if (cancelled) return "已取消";
   if (shippedOrderIds.includes(order.orderId)) {
     return "已开单";
   }
   const stats = getOrderStats(order);
-  if (stats.missingBoxes > 0 || !order.lines.length || order.lines.some((line) => !line.boxes.length)) {
+  if (
+    stats.missingBoxes > 0 ||
+    !order.lines.length ||
+    order.lines.some((line) => !line.boxes.length)
+  ) {
     return "缺箱";
   }
   if (stats.shortBoxes > 0) {
@@ -82,6 +88,7 @@ export function getRecordStats(record: ReceivingRecord) {
 }
 
 export function getRecordStatus(record: ReceivingRecord): ReceivingRecordStatus {
+  if (record.cancelled) return "已取消";
   const stats = getRecordStats(record);
   if (stats.orderCount > 0 && stats.shippedOrderCount === stats.orderCount) {
     return "已完成";
@@ -93,6 +100,7 @@ export function getRecordStatus(record: ReceivingRecord): ReceivingRecordStatus 
 }
 
 export function orderStatusColor(status: ReceivingOrderStatus) {
+  if (status === "已取消") return "default";
   if (status === "已齐套") {
     return "green";
   }
@@ -106,6 +114,7 @@ export function orderStatusColor(status: ReceivingOrderStatus) {
 }
 
 export function recordStatusColor(status: ReceivingRecordStatus) {
+  if (status === "已取消") return "default";
   if (status === "已完成") {
     return "green";
   }

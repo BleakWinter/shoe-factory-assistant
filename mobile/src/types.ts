@@ -73,7 +73,8 @@ export interface RecordOrder {
 export interface ReceivingRecord {
   id: string;
   no: string;
-  status: "待开单" | "部分开单" | "已完成";
+  status: "待开单" | "部分开单" | "已完成" | "已取消";
+  cancellable?: boolean;
   shippedOrderIds?: number[];
   time: string;
   boxCount: number;

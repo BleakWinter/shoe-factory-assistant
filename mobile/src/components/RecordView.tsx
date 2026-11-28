@@ -5,9 +5,12 @@ import { Tag } from "./Tag";
 interface RecordViewProps {
   record: ReceivingRecord;
   mode: "detail" | "result";
+  cancelling: boolean;
+  onCancel: () => void;
 }
 
-export function RecordView({ record, mode }: RecordViewProps) {
+export function RecordView({ record, mode, cancelling, onCancel }: RecordViewProps) {
+  const cancelled = record.status === "已取消";
   return (
     <>
       {mode === "result" ? (
@@ -15,7 +18,7 @@ export function RecordView({ record, mode }: RecordViewProps) {
           <div className="card">
             <div className="row">
               <strong>已生成收货记录</strong>
-              <Tag tone="blue">{record.status}</Tag>
+              <Tag tone={cancelled ? "gray" : "blue"}>{record.status}</Tag>
             </div>
             <div className="row">
               <span className="orderno">{record.no}</span>
@@ -38,7 +41,9 @@ export function RecordView({ record, mode }: RecordViewProps) {
             </div>
             <div>
               <span>未满箱</span>
-              <strong className={record.shortCount ? "red" : "green"}>{record.shortCount} 箱</strong>
+              <strong className={record.shortCount ? "red" : "green"}>
+                {record.shortCount} 箱
+              </strong>
             </div>
           </div>
           <div
@@ -46,19 +51,20 @@ export function RecordView({ record, mode }: RecordViewProps) {
               record.shortOrders || record.missingOrders ? "red" : "green"
             }`}
           >
-            齐套 {record.completeOrders} 单 · 未满 {record.shortOrders} 单 · 缺箱 {record.missingOrders} 单
+            齐套 {record.completeOrders} 单 · 未满 {record.shortOrders} 单 · 缺箱{" "}
+            {record.missingOrders} 单
           </div>
         </>
       ) : (
         <div className="card">
           <div className="row">
             <span className="orderno">{record.no}</span>
-            <Tag tone="blue">{record.status}</Tag>
+            <Tag tone={cancelled ? "gray" : "blue"}>{record.status}</Tag>
           </div>
           <div className="meta">
             {record.time} · {record.boxCount} 箱 · {record.pairs} 双 · {record.orders.length} 个订单
           </div>
-          {record.shortCount > 0 ? (
+          {!cancelled && record.shortCount > 0 ? (
             <div className="meta small red record-short-tip">
               未满 {record.shortCount} 箱，PC 判断这些订单能不能出
             </div>
@@ -66,8 +72,33 @@ export function RecordView({ record, mode }: RecordViewProps) {
         </div>
       )}
 
+      {cancelled ? (
+        <div className="hintcard">
+          这张收货记录已取消。以下保留取消前的内容，不再计入当前收货数量。
+        </div>
+      ) : null}
+
+      {!cancelled ? (
+        <div className="card">
+          <button
+            type="button"
+            className="btn danger block"
+            disabled={cancelling || record.cancellable === false}
+            onClick={onCancel}
+          >
+            {cancelling ? "取消中…" : "取消收货"}
+          </button>
+          <div className="meta small muted record-tip">
+            {record.cancellable === false
+              ? "已有关联出货单，请先在 PC 处理对应出货单。"
+              : "误收时可取消整张记录，本次箱子恢复为未收，记录保留。"}
+          </div>
+        </div>
+      ) : null}
+
+
       {record.orders.map((order) => {
-        const tag = recordOrderTag(order);
+        const tag = cancelled ? { text: "已取消", tone: "gray" } : recordOrderTag(order);
         return (
           <div className="card" key={order.id}>
             <div className="row">
@@ -77,7 +108,8 @@ export function RecordView({ record, mode }: RecordViewProps) {
             <div className="row">
               <span className="meta">{order.customer}</span>
               <span className="meta">
-                本单 {order.totalBoxes} 箱 · 已收 {order.receivedBoxes} · 缺 {order.missingBoxes}
+                {cancelled ? "取消前" : "本单"} {order.totalBoxes} 箱 · 已收 {order.receivedBoxes} ·
+                缺 {order.missingBoxes}
               </span>
             </div>
             {order.lines.map((line, lineIndex) => (
@@ -102,8 +134,12 @@ export function RecordView({ record, mode }: RecordViewProps) {
                             {line.dev} · {box.act}/{box.exp} 双
                           </span>
                         </span>
-                        <Tag tone={short ? "red" : "green"}>
-                          {short ? `未满 · ${box.reason || "未填原因"}` : "满箱"}
+                        <Tag tone={cancelled ? "gray" : short ? "red" : "green"}>
+                          {cancelled
+                            ? "已取消"
+                            : short
+                              ? `未满 · ${box.reason || "未填原因"}`
+                              : "满箱"}
                         </Tag>
                       </div>
                     );
@@ -117,11 +153,14 @@ export function RecordView({ record, mode }: RecordViewProps) {
         );
       })}
 
-      <div className="hintcard">
-        {mode === "result"
-          ? "手机只到收货记录；到 PC 打开这张记录，挑可出的订单开出货单。未满箱补满后再打印，其余订单留工厂仓库。"
-          : "PC 按订单状态挑可出：已齐套的可以直接开出货单；未满或缺箱的留仓/先处理，其余订单不打印。"}
-      </div>
+
+      {!cancelled && (
+        <div className="hintcard">
+          {mode === "result"
+            ? "手机只到收货记录；到 PC 打开这张记录，挑可出的订单开出货单。未满箱补满后再打印，其余订单留工厂仓库。"
+            : "PC 按订单状态挑可出：已齐套的可以直接开出货单；未满或缺箱的留仓/先处理，其余订单不打印。"}
+        </div>
+      )}
     </>
   );
 }

@@ -25,6 +25,8 @@ export interface ReceivingRecordOrder {
 }
 
 export interface ReceivingRecord {
+  cancelled?: boolean;
+  cancellable?: boolean;
   receivedBoxCount: number;
   receivedPairs: number;
   shortBoxCount: number;
@@ -37,8 +39,8 @@ export interface ReceivingRecord {
   orders: ReceivingRecordOrder[];
 }
 
-export type ReceivingOrderStatus = "已齐套" | "未满" | "缺箱" | "已开单";
-export type ReceivingRecordStatus = "待开单" | "部分开单" | "已完成";
+export type ReceivingOrderStatus = "已齐套" | "未满" | "缺箱" | "已开单" | "已取消";
+export type ReceivingRecordStatus = "待开单" | "部分开单" | "已完成" | "已取消";
 
 export interface ReceivingRecordQueryParams {
   keyword?: string;
