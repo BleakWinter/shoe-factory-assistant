@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { Order, ReceivingRecord } from "../types";
-import { orderStats, orderStatus, tagTone } from "../lib/orders";
+import { lineReceiveLabel, lineReceiving, orderStats, orderStatus, tagTone } from "../lib/orders";
 import { SearchIcon } from "../components/Icons";
 import { Tag } from "../components/Tag";
 
@@ -127,29 +127,56 @@ export function ReceivingPage({
                 {order.receivingError}
               </div>
             ) : (
-              <div className="boxgrid">
-                {order.lines.flatMap((line) =>
-                  line.boxes.map((box) => {
-                    const received = Boolean(box.receivedAt);
-                    const short = box.act < box.exp;
-                    const className = `bch${received ? " on" : short ? " miss" : ""}${
-                      received && short ? " short" : ""
-                    }`;
-                    return (
-                      <button
-                        type="button"
-                        key={`${line.id}-${box.no}`}
-                        className={className}
-                        onClick={() => onOpenReceive(order.id, box.no)}
-                      >
-                        {box.no}
-                        <small>
-                          {box.act}/{box.exp}
-                        </small>
-                      </button>
-                    );
-                  }),
-                )}
+              <div className="receiving-lines">
+                {order.lines.map((line) => {
+                  const receiving = lineReceiving(line);
+                  const label = line.boxes.length
+                    ? lineReceiveLabel(line)
+                    : { text: "待装箱单", tone: "gray" };
+                  return (
+                    <section
+                      className="receiving-line"
+                      key={line.id}
+                      aria-label={`款号 ${line.dev || "未填写"}`}
+                    >
+                      <div className="row">
+                        <span className="strong receiving-line-title">
+                          {line.dev || "未填写开发编号"}
+                        </span>
+                        <Tag tone={label.tone}>{label.text}</Tag>
+                      </div>
+                      <div className="meta small receiving-line-summary">
+                        {line.pairs} 双 · 收 {receiving.receivedBoxes} / {receiving.totalBoxes} 箱
+                      </div>
+                      {line.boxes.length ? (
+                        <div className="boxgrid">
+                          {line.boxes.map((box) => {
+                            const received = Boolean(box.receivedAt);
+                            const short = box.act < box.exp;
+                            const className = `bch${received ? " on" : short ? " miss" : ""}${
+                              received && short ? " short" : ""
+                            }`;
+                            return (
+                              <button
+                                type="button"
+                                key={box.no}
+                                className={className}
+                                onClick={() => onOpenReceive(order.id, box.no)}
+                              >
+                                {box.no}
+                                <small>
+                                  {box.act}/{box.exp}
+                                </small>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="meta small receiving-line-summary">暂无装箱数据</div>
+                      )}
+                    </section>
+                  );
+                })}
               </div>
             )}
           </div>

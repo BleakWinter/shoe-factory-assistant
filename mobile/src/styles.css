@@ -510,6 +510,21 @@ button:disabled {
   color: #1f2328;
 }
 
+.receiving-line {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #e3e7ec;
+}
+
+.receiving-line-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.receiving-line-summary {
+  margin-top: 4px;
+}
+
 .boxgrid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
