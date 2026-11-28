@@ -80,7 +80,7 @@ public final class PackingDetailMatchUtil {
                 && packingRange.end() <= detailRange.end();
     }
 
-    private static CartonRange getCartonRange(String start, String end) {
+    public static CartonRange getCartonRange(String start, String end) {
         ParsedCarton startCarton = parseCarton(start);
         ParsedCarton endCarton = parseCarton(end);
         if (endCarton == null) {
@@ -128,6 +128,6 @@ public final class PackingDetailMatchUtil {
     private record ParsedCarton(String prefix, int number, String suffix) {
     }
 
-    private record CartonRange(String prefix, int start, int end, String suffix) {
+    public record CartonRange(String prefix, int start, int end, String suffix) {
     }
 }

@@ -12,6 +12,8 @@ import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -253,6 +255,55 @@ class OrderExcelImportServiceImplTest {
         assertEquals(24, details.get(1).getTotalPairs());
         assertEquals("JCD-401-1-02", details.get(2).getCompanyStyleNo());
         assertEquals(4, details.stream().mapToInt(detail -> detail.getCartonCount()).sum());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void continuesPastResidualRowsWithoutStyleOrCartonNumbers(boolean hidden) throws Exception {
+        Path workbookPath = tempDir.resolve("packing-residual.xlsx");
+        try (XSSFWorkbook workbook = new XSSFWorkbook()) {
+            Sheet sheet = workbook.createSheet("装箱单 ");
+            populatePackingHeader(sheet.createRow(0));
+            populatePackingDetailRow(sheet.createRow(1));
+            for (int i = 2; i < 7; i++) {
+                Row residual = sheet.createRow(i);
+                residual.setZeroHeight(hidden);
+                residual.createCell(3).setCellValue("NMU68560");
+                residual.createCell(5).setCellValue(i == 6 ? 9 : 10);
+                residual.createCell(7).setCellValue(1);
+                residual.createCell(8).setCellValue(i == 6 ? 9 : 10);
+            }
+            // 没有尺码但仍有客人单号的中间残留也不是合计行。
+            Row residual = sheet.createRow(7);
+            residual.createCell(3).setCellValue("NMU68560");
+            residual.createCell(8).setCellValue(10);
+            Row last = sheet.createRow(8);
+            populatePackingDetailRow(last);
+            last.setZeroHeight(true); // 隐藏的有效装箱行仍须识别。
+            last.getCell(1).setCellValue("JCD-245-9-02");
+            last.getCell(5).setCellValue(9);
+            last.getCell(7).setCellValue(8);
+            last.getCell(8).setCellValue(72);
+            last.getCell(9).setCellValue("101");
+            last.getCell(10).setCellValue("108");
+            Row total = sheet.createRow(9);
+            total.createCell(7).setCellValue(9);
+            total.createCell(8).setCellValue(82);
+            // 真正合计之后的内容不作为这张单的明细。
+            populatePackingDetailRow(sheet.createRow(10));
+            try (OutputStream outputStream = Files.newOutputStream(workbookPath)) {
+                workbook.write(outputStream);
+            }
+        }
+
+        var details = new OrderExcelImportServiceImpl(fileStorageUtil())
+                .importPackingDetails(workbookPath, packingOrder(), "SFTEST");
+
+        assertEquals(2, details.size());
+        assertEquals("JCD-245-9-02", details.get(1).getCompanyStyleNo());
+        assertEquals(9, details.get(1).getRowIndex());
+        assertEquals(82, details.stream().mapToInt(detail -> detail.getTotalPairs()).sum());
+        assertEquals(9, details.stream().mapToInt(detail -> detail.getCartonCount()).sum());
     }
 
     @Test

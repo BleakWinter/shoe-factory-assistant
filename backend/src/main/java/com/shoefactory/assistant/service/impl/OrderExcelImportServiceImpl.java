@@ -660,6 +660,24 @@ public class OrderExcelImportServiceImpl implements OrderExcelImportService {
     }
 
     private boolean isPackingTotalRow(Row row, PackingColumns columns) {
+        // 筛选隐藏的残留行也会被 POI 读到。它们可能没有款号/箱号，
+        // 但仍带有尺码、PO 或客人单号，不能据此判定整张装箱单已经结束。
+        if (!text(row, columns.cartonStart()).isBlank()
+                || !text(row, columns.cartonEnd()).isBlank()) {
+            return false;
+        }
+        for (int col = columns.sizeStart(); col <= columns.sizeEnd(); col++) {
+            if (isPositive(integerValue(row, col))) {
+                return false;
+            }
+        }
+        for (int col : new int[]{columns.customerOrderNo(), columns.warehouseStoreNo(),
+                columns.po(), columns.customerStyleNo(), columns.customerColor(),
+                columns.material(), columns.itemNumber(), columns.trademark()}) {
+            if (!text(row, col).isBlank()) {
+                return false;
+            }
+        }
         String rowText = rowText(row, columns.firstDataColumn(), columns.dataEnd());
         return rowText.contains("合计")
                 || (text(row, columns.companyStyleNo()).isBlank()

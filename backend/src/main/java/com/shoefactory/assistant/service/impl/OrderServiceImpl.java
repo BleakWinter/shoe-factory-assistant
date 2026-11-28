@@ -1263,6 +1263,7 @@ public class OrderServiceImpl implements OrderService {
         List<OrderRecordDetail> orderDetails = loadDetails(orderId);
         List<OrderPackingDetail> existingDetails = loadPackingDetails(orderId);
         List<OrderPackingDetail> packingDetails;
+        Map<PackingIdentity, OrderPackingDetail> existingByIdentity;
         try {
             ensureOrderDetailsHaveCartonRanges(orderDetails);
             StoredFile storedFile = storedFileFromTask(orderId, PrintType.PACKING);
@@ -1274,23 +1275,32 @@ public class OrderServiceImpl implements OrderService {
             if (packingDetails.isEmpty()) {
                 throw new BusinessException("装箱单 sheet 未解析到明细行");
             }
-            validateRecognizedDetailCount(
-                    "装箱单",
-                    existingDetails.size(),
-                    packingDetails.size()
-            );
+            packingDetails.forEach(detail -> detail.setOrderId(orderId));
+            PackingRecognitionValidator.validate(order.getOrderNo(), orderDetails, packingDetails);
+            existingByIdentity = matchExistingPackingDetails(existingDetails, packingDetails);
         } catch (RuntimeException ex) {
             markRecognitionFailed(order, false, ex);
             return;
         }
 
-        saveRecognizedPackingDetails(orderId, existingDetails, packingDetails);
+        saveRecognizedPackingDetails(orderId, existingByIdentity, packingDetails);
         fillTotalsFromPackingDetails(order, packingDetails);
         order.setPackingRecognitionStatus(OrderRecognitionStatus.RECOGNIZED.getCode());
         order.setPackingErrorMessage(null);
         order.setUpdatedAt(LocalDateTime.now());
         syncRecognitionErrorMessage(order);
-        orderRecordMapper.updateById(order);
+        // updateById 默认忽略 null，成功后需显式清除历史装箱错误。
+        int updated = orderRecordMapper.update(null, new LambdaUpdateWrapper<OrderRecord>()
+                .eq(OrderRecord::getId, orderId)
+                .set(OrderRecord::getTotalQuantity, order.getTotalQuantity())
+                .set(OrderRecord::getTotalCartonCount, order.getTotalCartonCount())
+                .set(OrderRecord::getPackingRecognitionStatus, order.getPackingRecognitionStatus())
+                .set(OrderRecord::getPackingErrorMessage, null)
+                .set(OrderRecord::getErrorMessage, order.getErrorMessage())
+                .set(OrderRecord::getUpdatedAt, order.getUpdatedAt()));
+        if (updated != 1) {
+            throw new BusinessException("装箱单识别状态更新失败");
+        }
     }
 
     @Override
@@ -1781,17 +1791,19 @@ public class OrderServiceImpl implements OrderService {
 
     private void saveRecognizedPackingDetails(
             Long orderId,
-            List<OrderPackingDetail> existingDetails,
+            Map<PackingIdentity, OrderPackingDetail> existingByIdentity,
             List<OrderPackingDetail> recognizedDetails
     ) {
         for (int index = 0; index < recognizedDetails.size(); index++) {
             OrderPackingDetail recognizedDetail = recognizedDetails.get(index);
             recognizedDetail.setOrderId(orderId);
-            if (existingDetails.isEmpty()) {
-                orderPackingDetailMapper.insert(recognizedDetail);
+            OrderPackingDetail existingDetail = existingByIdentity.get(packingIdentity(recognizedDetail));
+            if (existingDetail == null) {
+                if (orderPackingDetailMapper.insert(recognizedDetail) != 1) {
+                    throw new BusinessException("装箱单第 " + (index + 1) + " 条明细新增失败");
+                }
                 continue;
             }
-            OrderPackingDetail existingDetail = existingDetails.get(index);
             recognizedDetail.setId(existingDetail.getId());
             recognizedDetail.setCreatedAt(existingDetail.getCreatedAt());
             if (orderPackingDetailMapper.updateById(recognizedDetail) != 1) {
@@ -1799,6 +1811,38 @@ public class OrderServiceImpl implements OrderService {
             }
         }
     }
+
+    private Map<PackingIdentity, OrderPackingDetail> matchExistingPackingDetails(
+            List<OrderPackingDetail> existing, List<OrderPackingDetail> recognized
+    ) {
+        Map<PackingIdentity, OrderPackingDetail> byIdentity = new LinkedHashMap<>();
+        for (OrderPackingDetail detail : existing) {
+            if (byIdentity.putIfAbsent(packingIdentity(detail), detail) != null) {
+                throw new BusinessException("原装箱明细存在重复箱号，已保留原明细，请先核对");
+            }
+        }
+        Set<PackingIdentity> recognizedIdentities = new LinkedHashSet<>();
+        for (OrderPackingDetail detail : recognized) {
+            if (!recognizedIdentities.add(packingIdentity(detail))) {
+                throw new BusinessException("本次识别的装箱明细存在重复箱号，已保留原明细");
+            }
+        }
+        // 允许补入漏识别行，但原有箱子必须仍然存在；按业务身份保留 ID，
+        // 避免新增或移动 Excel 行后把收货、订包装等关联错配到另一箱。
+        if (!recognizedIdentities.containsAll(byIdentity.keySet())) {
+            throw new BusinessException("装箱单款号、PO或箱号与原明细不一致，已保留原明细，请先核对");
+        }
+        return byIdentity;
+    }
+
+    private PackingIdentity packingIdentity(OrderPackingDetail detail) {
+        return new PackingIdentity(PackingRecognitionValidator.style(detail.getCompanyStyleNo()),
+                PackingRecognitionValidator.text(detail.getPoNo()),
+                PackingRecognitionValidator.text(detail.getCartonStart()),
+                PackingRecognitionValidator.text(detail.getCartonEnd()));
+    }
+
+    private record PackingIdentity(String style, String po, String cartonStart, String cartonEnd) {}
 
     private Set<Long> deleteShippingNoteTaskItemsByDetailId(Long detailId) {
         List<ShippingNoteTaskItem> taskItems = shippingNoteTaskItemMapper.selectList(
