@@ -768,6 +768,294 @@ class ReceivingRecordIntegrationTest {
         postJson("/api/receiving-records/" + record + "/shipping-draft", Map.of(), 400);
     }
 
+
+    @Test
+    void recordShowsOnlyItsReceivedLinesAndKeepsMissingBoxesWithinThoseLines() throws Exception {
+        long first = postJson(
+            "/api/receiving-records",
+            receipt("visible-record-01", List.of(box(1, "001", 7, "缺码"))),
+            200
+        )
+            .path("id")
+            .asLong();
+        var record = receiving.get(first);
+        assertThat(record.orders()).hasSize(1);
+        assertThat(record.orders().get(0).lines()).hasSize(1);
+        var line = record.orders().get(0).lines().get(0);
+        assertThat(line.orderDetailId()).isEqualTo(11);
+        assertThat(line.receivedInRecord()).isTrue();
+        assertThat(line.boxes()).hasSize(2);
+        assertThat(
+            line
+                .boxes()
+                .stream()
+                .filter(b -> !b.received())
+                .map(b -> b.cartonNo())
+        ).containsExactly("002");
+        assertThat(line.readyToShip()).isFalse();
+        receiving.cancel(first);
+        assertThat(receiving.get(first).orders().get(0).lines()).hasSize(1);
+        assertThat(receiving.get(first).orders().get(0).lines().get(0).boxes()).hasSize(2);
+    }
+
+    @Test
+    void otherBatchesDoNotAddUnreceivedLinesToThisRecordOrItsProgress() throws Exception {
+        long first = postJson(
+            "/api/receiving-records",
+            receipt("visible-batch-01", List.of(box(1, "001", 10, ""), box(1, "002", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        long second = postJson(
+            "/api/receiving-records",
+            receipt("visible-batch-02", List.of(box(1, "003", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        assertThat(receiving.get(first).orders().get(0).lines())
+            .extracting(l -> l.orderDetailId())
+            .containsExactly(11L);
+        assertThat(receiving.get(second).orders().get(0).lines())
+            .extracting(l -> l.orderDetailId())
+            .containsExactly(12L);
+        postJson(
+            "/api/shipping-note-tasks",
+            shipment(first, "visible-line-shipment", List.of(11L)),
+            200
+        );
+        assertThat(receiving.list(null, "已完成", null, null, 1, 20).getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(first);
+        assertThat(receiving.list(null, "待开单", null, null, 1, 20).getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(second);
+    }
+
+    Map<String, Object> ledgerShipment(
+        List<Long> detailIds,
+        List<Long> recordIds,
+        String requestId
+    ) {
+        var body = new HashMap<>(shipment(0, requestId, detailIds));
+        body.remove("receivingRecordId");
+        body.put("receivingRecordIds", recordIds);
+        return body;
+    }
+
+    @Test
+    void unifiedLedgerMergesBatchesTracksSourcesAndFiltersShippingState() throws Exception {
+        long first = postJson(
+            "/api/receiving-records",
+            receipt("ledger-batch-01", List.of(box(1, "001", 10, ""), box(3, "001", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        long second = postJson(
+            "/api/receiving-records",
+            receipt("ledger-batch-02", List.of(box(1, "002", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        long third = postJson(
+            "/api/receiving-records",
+            receipt("ledger-batch-03", List.of(box(1, "003", 7, "缺码"))),
+            200
+        )
+            .path("id")
+            .asLong();
+        var ledger = receiving.receivedLines(null, "未开单", 1, 20);
+        assertThat(ledger.getTotal()).isEqualTo(3);
+        var line = ledger
+            .getRecords()
+            .stream()
+            .filter(r -> r.line().orderDetailId() == 11L)
+            .findFirst()
+            .orElseThrow();
+        assertThat(line.receipts())
+            .extracting(r -> r.recordId())
+            .containsExactlyInAnyOrder(first, second);
+        assertThat(line.line().boxes()).hasSize(2);
+        assertThat(
+            line
+                .line()
+                .boxes()
+                .stream()
+                .mapToInt(b -> b.actualPairs())
+                .sum()
+        ).isEqualTo(20);
+        assertThat(line.line().readyToShip()).isTrue();
+        assertThat(
+            receiving.receivedLines(receiving.get(first).recordNo(), null, 1, 20).getTotal()
+        ).isEqualTo(2);
+        assertThat(receiving.receivedLines("26251", null, 1, 1).getRecords()).hasSize(1);
+        var draft = postJson(
+            "/api/receiving-lines/shipping-draft",
+            Map.of("detailIds", List.of(11, 31)),
+            200
+        );
+        assertThat(draft.path("recordIds")).hasSize(2);
+        var body = ledgerShipment(List.of(11L, 31L), List.of(first, second), "ledger-ship-001");
+        long task = postJson("/api/shipping-note-tasks", body, 200).path("id").asLong();
+        assertThat(postJson("/api/shipping-note-tasks", body, 200).path("id").asLong()).isEqualTo(
+            task
+        );
+        assertThat(
+            shipping.getShippingNoteTask(task).getReceivingRecordIds()
+        ).containsExactlyInAnyOrder(first, second);
+        assertThat(receiving.receivedLines(null, "已开单", 1, 20).getTotal()).isEqualTo(2);
+        assertThat(receiving.receivedLines(null, "未开单", 1, 20).getTotal()).isEqualTo(1);
+        assertThat(receiving.get(first).cancellable()).isFalse();
+        assertThat(receiving.get(second).cancellable()).isFalse();
+        receiving.cancel(third);
+        assertThat(receiving.receivedLines(null, "未开单", 1, 20).getTotal()).isZero();
+        mvc.perform(delete("/api/shipping-note-tasks/" + task)).andExpect(status().isOk());
+        assertThat(receiving.receivedLines(null, "已开单", 1, 20).getTotal()).isZero();
+        assertThat(receiving.receivedLines(null, "未开单", 1, 20).getTotal()).isEqualTo(2);
+        receiving.cancel(second);
+        line = receiving.receivedLines("A102", null, 1, 20).getRecords().get(0);
+        assertThat(line.receipts())
+            .extracting(r -> r.recordId())
+            .containsExactly(first);
+        assertThat(line.line().readyToShip()).isFalse();
+        assertThat(
+            line
+                .line()
+                .boxes()
+                .stream()
+                .filter(b -> b.received())
+                .count()
+        ).isEqualTo(1);
+    }
+
+    @Test
+    void unifiedDraftRejectsIncompleteRowsMixedCustomersAndChangedSources() throws Exception {
+        long first = postJson(
+            "/api/receiving-records",
+            receipt("ledger-stale-01", List.of(box(1, "001", 10, ""), box(1, "002", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        postJson("/api/receiving-lines/shipping-draft", Map.of("detailIds", List.of(12)), 400);
+        receiving.cancel(first);
+        long next = postJson(
+            "/api/receiving-records",
+            receipt("ledger-stale-02", List.of(box(1, "001", 10, ""), box(1, "002", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        postJson(
+            "/api/shipping-note-tasks",
+            ledgerShipment(List.of(11L), List.of(first), "ledger-stale-ship"),
+            400
+        );
+        assertThat(
+            db.queryForObject("SELECT COUNT(*) FROM shipping_note_task", Integer.class)
+        ).isZero();
+        assertThat(
+            receiving.receivedLines(receiving.get(first).recordNo(), null, 1, 20).getTotal()
+        ).isZero();
+        postJson(
+            "/api/receiving-records",
+            receipt("ledger-client-03", List.of(box(3, "001", 10, ""))),
+            200
+        );
+        db.update("UPDATE order_record SET customer_id=2 WHERE id=3");
+        postJson("/api/receiving-lines/shipping-draft", Map.of("detailIds", List.of(11, 31)), 400);
+        postJson("/api/receiving-lines/shipping-draft", Map.of("detailIds", List.of(11, 11)), 400);
+        postJson(
+            "/api/shipping-note-tasks",
+            ledgerShipment(List.of(11L), List.of(next), "ledger-valid-ship"),
+            200
+        );
+    }
+
+    @Test
+    void unifiedLedgerRetainsBadRowsWithoutBlockingHealthyRows() throws Exception {
+        fullReceipt();
+        db.update("UPDATE order_packing_detail SET company_style_no='C300-05' WHERE id=141");
+        postJson(
+            "/api/receiving-records",
+            receipt("ledger-invalid-model", List.of(box(4, "34600", 8, ""))),
+            200
+        );
+        db.update("UPDATE order_packing_detail SET company_style_no='WRONG' WHERE id=141");
+        var result = receiving.receivedLines(null, null, 1, 20);
+        assertThat(result.getTotal()).isEqualTo(3);
+        var bad = result
+            .getRecords()
+            .stream()
+            .filter(r -> r.orderId() == 4)
+            .findFirst()
+            .orElseThrow();
+        assertThat(bad.issue()).isNotBlank();
+        assertThat(bad.line().readyToShip()).isFalse();
+        assertThat(bad.line().boxes()).hasSize(1);
+        mvc.perform(get("/api/receiving-lines?shippingStatus=错误")).andExpect(
+            status().isBadRequest()
+        );
+    }
+
+    @Test
+    void unifiedShipmentAndCancellationCannotBothCommit() throws Exception {
+        long first = postJson(
+            "/api/receiving-records",
+            receipt("ledger-race-01", List.of(box(1, "001", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        long second = postJson(
+            "/api/receiving-records",
+            receipt("ledger-race-02", List.of(box(1, "002", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        var pool = Executors.newFixedThreadPool(2);
+        var start = new CountDownLatch(1);
+        try {
+            var cancel = pool.submit(() -> {
+                start.await();
+                try {
+                    receiving.cancel(first);
+                    return true;
+                } catch (com.shoefactory.assistant.common.BusinessException e) {
+                    return false;
+                }
+            });
+            var ship = pool.submit(() -> {
+                start.await();
+                try {
+                    shipping.createShippingNoteTask(
+                        json.convertValue(
+                            ledgerShipment(
+                                List.of(11L),
+                                List.of(first, second),
+                                "ledger-race-ship"
+                            ),
+                            com.shoefactory.assistant.dto.ShippingNoteCreateRequest.class
+                        )
+                    );
+                    return true;
+                } catch (com.shoefactory.assistant.common.BusinessException e) {
+                    return false;
+                }
+            });
+            start.countDown();
+            assertThat(cancel.get(20, TimeUnit.SECONDS)).isNotEqualTo(
+                ship.get(20, TimeUnit.SECONDS)
+            );
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     @Test
     void optionalOrderFieldsAreSafeForMobileSearch() throws Exception {
         db.update("UPDATE order_record SET order_no=NULL,customer_name=NULL WHERE id=1");

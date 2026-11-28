@@ -15,6 +15,7 @@ export interface ReceivingRecordLine {
   orderDetailId?: number;
   packingDetailId?: number;
   readyToShip?: boolean;
+  receivedInRecord?: boolean;
   boxes: ReceivingRecordBox[];
 }
 
@@ -49,6 +50,31 @@ export interface ReceivingRecordQueryParams {
   status?: ReceivingRecordStatus | "";
   startDate?: string;
   endDate?: string;
+  page?: number;
+  size?: number;
+}
+
+export interface ReceiptSource {
+  recordId: number;
+  recordNo: string;
+  receivedAt?: string;
+  operator?: string;
+  boxCount: number;
+  pairs: number;
+}
+export interface ReceivedLine {
+  orderId: number;
+  orderNo: string;
+  customerName?: string;
+  line: ReceivingRecordLine;
+  shippingStatus: "未开单" | "已开单";
+  receipts: ReceiptSource[];
+  lastReceivedAt?: string;
+  issue?: string;
+}
+export interface ReceivedLineQuery {
+  keyword?: string;
+  shippingStatus?: "未开单" | "已开单";
   page?: number;
   size?: number;
 }

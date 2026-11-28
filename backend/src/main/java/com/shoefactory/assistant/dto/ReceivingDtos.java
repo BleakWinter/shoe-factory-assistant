@@ -47,7 +47,8 @@ public final class ReceivingDtos {
         Long orderDetailId,
         Long packingDetailId,
         List<Box> boxes,
-        boolean readyToShip
+        boolean readyToShip,
+        boolean receivedInRecord
     ) {}
 
     public record Order(long orderId, String orderNo, String customerName, List<Line> lines) {}
@@ -71,11 +72,32 @@ public final class ReceivingDtos {
     public record Draft(
         long recordId,
         String recordNo,
+        List<Long> recordIds,
         List<Long> orderIds,
         List<Long> detailIds,
         List<OrderRecordResponse> orders,
         List<OrderRecordDetailResponse> details,
         List<OrderPackingDetailResponse> packingDetails
+    ) {}
+
+    public record ReceiptSource(
+        long recordId,
+        String recordNo,
+        LocalDateTime receivedAt,
+        String operator,
+        int boxCount,
+        int pairs
+    ) {}
+
+    public record ReceivedLine(
+        long orderId,
+        String orderNo,
+        String customerName,
+        Line line,
+        String shippingStatus,
+        List<ReceiptSource> receipts,
+        LocalDateTime lastReceivedAt,
+        String issue
     ) {}
 
     public record MobileBox(String no, int exp, int act, String reason, String receivedAt) {}

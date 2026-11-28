@@ -46,6 +46,21 @@ public class ReceivingRecordController {
         return ApiResponse.ok(service.list(keyword, status, startDate, endDate, page, size));
     }
 
+    @GetMapping("/receiving-lines")
+    public ApiResponse<PageResponse<ReceivedLine>> receivedLines(
+        @RequestParam(required = false) String keyword,
+        @RequestParam(required = false) String shippingStatus,
+        @RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "20") int size
+    ) {
+        return ApiResponse.ok(service.receivedLines(keyword, shippingStatus, page, size));
+    }
+
+    @PostMapping("/receiving-lines/shipping-draft")
+    public ApiResponse<Draft> receivedLinesDraft(@Valid @RequestBody Selection selection) {
+        return ApiResponse.ok(service.receivedLinesDraft(selection.detailIds()));
+    }
+
     @GetMapping("/receiving-records/{id}")
     public ApiResponse<Record> get(@PathVariable long id) {
         return ApiResponse.ok(service.get(id));

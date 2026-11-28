@@ -5,11 +5,17 @@ import type {
   OrderPackingDetail,
   PageResponse,
 } from "../types/order";
-import type { ReceivingRecord, ReceivingRecordQueryParams } from "../types/receiving";
+import type {
+  ReceivedLine,
+  ReceivedLineQuery,
+  ReceivingRecord,
+  ReceivingRecordQueryParams,
+} from "../types/receiving";
 
 export interface ReceivingShippingDraft {
   recordId: number;
   recordNo: string;
+  recordIds: number[];
   orderIds: number[];
   detailIds: number[];
   orders: OrderRecord[];
@@ -48,5 +54,16 @@ export async function fetchReceivingShippingDraft(recordId: number, detailIds: n
 
 export async function cancelReceivingRecord(id: number) {
   const { data } = await request.post<ReceivingRecord>(`/receiving-records/${id}/cancel`);
+  return data;
+}
+
+export async function fetchReceivedLines(params: ReceivedLineQuery) {
+  const { data } = await request.get<PageResponse<ReceivedLine>>("/receiving-lines", { params });
+  return data;
+}
+export async function fetchReceivedLinesDraft(detailIds: number[]) {
+  const { data } = await request.post<ReceivingShippingDraft>("/receiving-lines/shipping-draft", {
+    detailIds,
+  });
   return data;
 }

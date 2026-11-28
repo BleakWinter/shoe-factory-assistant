@@ -19,6 +19,7 @@ import type {
 } from "../types/receiving";
 import {
   getLineStats,
+  hasRecordReceipt,
   getLineStatus,
   getRecordStats,
   getRecordStatus,
@@ -75,7 +76,7 @@ export default function ReceivingRecordDetailPage() {
       return [];
     }
     return record.orders.flatMap((order) =>
-      order.lines.map((line) => ({
+      order.lines.filter(hasRecordReceipt).map((line) => ({
         order,
         line,
         status: getLineStatus(line, record, order.orderId),
@@ -323,7 +324,7 @@ export default function ReceivingRecordDetailPage() {
             <Typography.Text type="secondary">
               {record.cancelled
                 ? "记录已取消，以下为取消前的收货内容，不计入当前收货数量。"
-                : "每个款明细行收齐且满箱即可独立开单；同订单其他款可以继续等货。"}
+                : "仅展示本次收过货的款；每行收齐且满箱即可独立开单。"}
             </Typography.Text>
           </div>
           <Space wrap>

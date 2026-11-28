@@ -154,14 +154,14 @@ try {
   assert.equal((await (await fill).json()).success, true);
   await row.getByText("已齐套", { exact: true }).waitFor();
   await row.getByRole("checkbox").check();
-  await pc.locator(".ant-table-row").filter({ hasText: "A103" }).getByRole("checkbox").check();
+  assert.equal(await pc.locator(".ant-table-row").filter({ hasText: "A103" }).count(), 0);
   await pc
     .locator(".receiving-action-bar")
     .getByRole("button", { name: /开出货单/ })
     .click();
   const editor = pc.locator(".ant-modal-content").filter({ hasText: "从收货记录开出货单" });
   await editor.waitFor();
-  assert.equal(await editor.locator(".print-transfer-panel:visible .ant-table-row").count(), 2);
+  assert.equal(await editor.locator(".print-transfer-panel:visible .ant-table-row").count(), 1);
   assert.equal(await editor.getByRole("checkbox").count(), 0);
   assert.equal(
     await editor.getByText("A104", { exact: true }).count(),
@@ -177,8 +177,8 @@ try {
   assert.equal(saved.success, true, saved.message);
   await pc.waitForURL(`**/receiving-records/${first.id}`);
   await hasText(pc, "部分开单");
-  assert.deepEqual((await api(`/receiving-records/${first.id}`)).shippedOrderIds, [1]);
-  assert.deepEqual((await api(`/receiving-records/${second.id}`)).shippedOrderIds, [1]);
+  assert.deepEqual((await api(`/receiving-records/${first.id}`)).shippedOrderIds, []);
+  assert.deepEqual((await api(`/receiving-records/${second.id}`)).shippedOrderIds, []);
   await pc.screenshot({ path: `${output}/pc-partially-shipped.png`, fullPage: true });
   await mobile.reload();
   await hasText(mobile, "26251");
@@ -283,7 +283,7 @@ try {
   const lineBatch = await finishReceipt();
   await pc.goto(`${webUrl}/receiving-records/${lineBatch.id}`);
   await pc.locator(".ant-table-row").filter({ hasText: "A102" }).getByText("已齐套", { exact: true }).waitFor();
-  assert.equal(await pc.locator(".ant-table-row").filter({ hasText: "A103" }).getByRole("checkbox").isDisabled(), true);
+  assert.equal(await pc.locator(".ant-table-row").filter({ hasText: "A103" }).count(), 0);
   await pc.screenshot({ path: `${output}/pc-one-line-ready.png`, fullPage: true });
   const lineTaskA = await shipOneLine(lineBatch.id, "A102");
   assert.deepEqual((await api(`/receiving-records/${lineBatch.id}`)).shippedDetailIds, [11]);
@@ -294,7 +294,7 @@ try {
   await pc.goto(`${webUrl}/receiving-records/${laterBatch.id}`);
   const laterLine = pc.locator(".ant-table-row").filter({ hasText: "A103" });
   await laterLine.getByText("未满", { exact: true }).waitFor();
-  assert.equal(await pc.locator(".ant-table-row").filter({ hasText: "A102" }).getByRole("checkbox").isDisabled(), true);
+  assert.equal(await pc.locator(".ant-table-row").filter({ hasText: "A102" }).count(), 0);
   assert.equal(await pc.getByRole("button", { name: "取消收货", exact: true }).isEnabled(), true);
   await laterLine.locator(".ant-table-row-expand-icon").click();
   await pc.getByRole("button", { name: "标记补满", exact: true }).click();
@@ -318,6 +318,68 @@ try {
   await hasText(mobile, "部分开单");
   assert.deepEqual(errors, []);
   console.log("PASS one full style ships while other styles are missing; later style receipt/fill/shipment, line-only preview, deletion and independent cancellation");
+
+  const taskCountBeforeLedger=(await api("/shipping-note-tasks")).total;
+  await mobile.getByRole("button",{name:"收货",exact:true}).click();
+  await receiveBox("26251","002");
+  await receiveBox("26240","001");
+  const ledgerBatch=await finishReceipt();
+  assert.equal((await api("/shipping-note-tasks")).total,taskCountBeforeLedger,"receiving must never automatically create a shipment");
+  await pc.goto(`${webUrl}/receiving-records`);
+  await pc.getByRole("heading",{name:"收货明细",exact:true}).waitFor();
+  const ledgerRows=pc.locator(".receiving-ledger-table .ant-table-row");
+  await ledgerRows.filter({hasText:"A102"}).waitFor();
+  assert.equal(await ledgerRows.count(),2);
+  assert.equal(await ledgerRows.filter({hasText:"A103"}).count(),0,"billed style is hidden by the default unbilled filter");
+  const ledgerA=ledgerRows.filter({hasText:"A102"});
+  await ledgerA.getByText(replacement.recordNo,{exact:true}).waitFor();
+  await ledgerA.getByText(ledgerBatch.recordNo,{exact:true}).waitFor();
+  const keyword=pc.getByPlaceholder("输入收货编号、订单号、款号或客户");
+  await keyword.fill(replacement.recordNo);
+  await pc.getByRole("button",{name:/查\s*询/}).click();
+  await ledgerRows.filter({hasText:"B205"}).waitFor({state:"hidden"});
+  assert.equal(await ledgerRows.count(),1);
+  await keyword.fill("");await pc.getByRole("button",{name:/查\s*询/}).click();
+  await ledgerRows.filter({hasText:"B205"}).waitFor();
+  await pc.screenshot({path:`${output}/pc-ledger-unbilled.png`,fullPage:true});
+  await ledgerRows.filter({hasText:"A102"}).getByRole("checkbox").check();
+  await ledgerRows.filter({hasText:"B205"}).getByRole("checkbox").check();
+  await pc.locator(".receiving-action-bar").getByRole("button",{name:/开出货单/}).click();
+  const ledgerEditor=pc.locator(".ant-modal-content").filter({hasText:"从收货明细开出货单"});
+  await ledgerEditor.waitFor();
+  assert.equal(await ledgerEditor.locator(".print-transfer-panel:visible .ant-table-row").count(),2);
+  const ledgerSave=pc.waitForResponse(r=>r.url().endsWith("/api/shipping-note-tasks")&&r.request().method()==="POST");
+  await ledgerEditor.getByRole("button",{name:"保存任务",exact:true}).click();
+  const ledgerResponse=await ledgerSave,ledgerResult=await ledgerResponse.json();
+  assert.equal(ledgerResult.success,true,ledgerResult.message);
+  const ledgerPayload=ledgerResponse.request().postDataJSON();
+  assert.equal(ledgerPayload.receivingRecordId,undefined);
+  assert.deepEqual(ledgerPayload.receivingRecordIds.sort((a,b)=>a-b),[replacement.id,ledgerBatch.id].sort((a,b)=>a-b));
+  assert.deepEqual(ledgerPayload.receivingDetailIds.sort((a,b)=>a-b),[11,31]);
+  assert.deepEqual(ledgerResult.data.receivingRecordIds.sort((a,b)=>a-b),[replacement.id,ledgerBatch.id].sort((a,b)=>a-b));
+  await pc.waitForURL(`${webUrl}/receiving-records`);
+  await pc.getByText("暂无符合条件的收货明细",{exact:true}).waitFor();
+  await pc.locator(".filter-form .ant-select-selector").click();
+  await pc.locator(".ant-select-dropdown:visible .ant-select-item-option-content").filter({hasText:/^已开单$/}).click();
+  await pc.getByRole("button",{name:/查\s*询/}).click();
+  await ledgerRows.filter({hasText:"A103"}).waitFor();
+  assert.equal(await ledgerRows.count(),3);
+  for(const checkbox of await ledgerRows.getByRole("checkbox").all())assert.equal(await checkbox.isDisabled(),true);
+  await pc.screenshot({path:`${output}/pc-ledger-billed.png`,fullPage:true});
+  const deleteLedger=await pc.request.delete(`${webUrl}/api/shipping-note-tasks/${ledgerResult.data.id}`);
+  assert.equal((await deleteLedger.json()).success,true);
+  await pc.locator(".filter-form .ant-select-selector").click();await pc.locator(".ant-select-dropdown:visible .ant-select-item-option-content").filter({hasText:/^未开单$/}).click();
+  await pc.getByRole("button",{name:/查\s*询/}).click();await ledgerRows.filter({hasText:"A103"}).waitFor({state:"hidden"});
+  assert.equal(await ledgerRows.count(),2);
+  const cancelSource=await pc.request.post(`${webUrl}/api/receiving-records/${replacement.id}/cancel`);
+  assert.equal((await cancelSource.json()).success,true);
+  await pc.getByRole("button",{name:/刷\s*新/}).click();await ledgerRows.filter({hasText:"A102"}).getByText("缺箱",{exact:true}).waitFor();
+  assert.equal(await ledgerRows.filter({hasText:"A102"}).getByRole("checkbox").isDisabled(),true);
+  assert.equal(await ledgerRows.filter({hasText:"A102"}).getByText(replacement.recordNo,{exact:true}).count(),0);
+  await ledgerRows.filter({hasText:"A102"}).getByText(ledgerBatch.recordNo,{exact:true}).click();
+  await pc.waitForURL(`**/receiving-records/${ledgerBatch.id}`);
+  assert.deepEqual(errors,[]);
+  console.log("PASS unified ledger, receipt-number search, merged batch sources, cross-record shipment, billed/unbilled filters, deletion restoration and receipt audit link");
 
 } catch (error) {
   await mobile.screenshot({ path: `${output}/mobile-failure.png`, fullPage: true });

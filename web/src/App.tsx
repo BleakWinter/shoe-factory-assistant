@@ -37,7 +37,7 @@ const navLeafItems: NavLeafItem[] = [
   { path: "/statistics", label: "数据统计", icon: <BarChartOutlined /> },
   {
     path: "/receiving-records",
-    label: "收货记录",
+    label: "收货明细",
     icon: <FileDoneOutlined />,
     parentKey: "shipping-center",
     parentLabel: "出货管理",
@@ -172,7 +172,7 @@ const menuItems: MenuProps["items"] = [
     label: "出货管理",
     icon: <SendOutlined />,
     children: [
-      { key: "/receiving-records", label: "收货记录", icon: <FileDoneOutlined /> },
+      { key: "/receiving-records", label: "收货明细", icon: <FileDoneOutlined /> },
       { key: "/tasks/shipping-note", label: "出货单", icon: <FileDoneOutlined /> },
     ],
   },

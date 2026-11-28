@@ -18,6 +18,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { batchRecordPrintProcess, fetchOrderDetails, fetchOrderPackingDetails, fetchOrders } from "../api/orderApi";
 import {
   fetchReceivingShippingDraft,
+  fetchReceivedLinesDraft,
 } from "../api/receivingRecordApi";
 import {
   createShippingNoteTask,
@@ -294,6 +295,8 @@ export default function ShippingNotePrintPage() {
   const recordPrefillRef = useRef<string | null>(null);
   const [recordSource, setRecordSource] = useState<{
     recordId: number;
+    recordIds: number[];
+    consolidated: boolean;
     recordNo: string;
     orderIds: number[];
     detailIds: number[];
@@ -337,7 +340,7 @@ export default function ShippingNotePrintPage() {
   const [taskActionLoadingId, setTaskActionLoadingId] = useState<number>();
   const [deletingTaskId, setDeletingTaskId] = useState<number>();
 
-  const receivingLocked = Boolean(recordSource || editTask?.receivingRecordId);
+  const receivingLocked = Boolean(recordSource || editTask?.receivingRecordId || editTask?.receivingRecordIds?.length);
 
   const selectedOrder = useMemo(
     () => orders.find((order) => order.id === selectedOrderId),
@@ -501,12 +504,13 @@ export default function ShippingNotePrintPage() {
 
   useEffect(() => {
     const recordIdParam = searchParams.get("receivingRecordId");
+    const consolidated = searchParams.get("receivingLines") === "1";
     const detailIdsParam = searchParams.get("detailIds") || "";
-    if (!recordIdParam) {
+    if (!recordIdParam && !consolidated) {
       recordPrefillRef.current = null;
       return;
     }
-    const prefillKey = `${recordIdParam}:${detailIdsParam}`;
+    const prefillKey = `${consolidated ? "all" : recordIdParam}:${detailIdsParam}`;
     if (recordPrefillRef.current === prefillKey) {
       return;
     }
@@ -517,7 +521,7 @@ export default function ShippingNotePrintPage() {
       .split(",")
       .map(Number)
       .filter((id) => Number.isFinite(id) && id > 0);
-    if (!recordId || detailIds.length === 0) {
+    if ((!recordId && !consolidated) || detailIds.length === 0) {
       setSearchParams({}, { replace: true });
       message.warning("缺少收货记录或款明细参数");
       return;
@@ -525,7 +529,7 @@ export default function ShippingNotePrintPage() {
 
     void (async () => {
       try {
-        const draft = await fetchReceivingShippingDraft(recordId, detailIds);
+        const draft = consolidated ? await fetchReceivedLinesDraft(detailIds) : await fetchReceivingShippingDraft(recordId, detailIds);
         const selectedOrders = draft.orders;
         const items = draft.details.map((detail) =>
           buildShippingItemFromOrderDetail(
@@ -554,6 +558,8 @@ export default function ShippingNotePrintPage() {
         setGeneratedSummary(emptyGeneratedSummary);
         setRecordSource({
           recordId: draft.recordId,
+          recordIds: draft.recordIds,
+          consolidated,
           recordNo: draft.recordNo,
           orderIds: draft.orderIds,
           detailIds: draft.detailIds,
@@ -696,7 +702,7 @@ export default function ShippingNotePrintPage() {
     setSaving(true);
     try {
       const payload = {
-        ...(recordSource ? { receivingRecordId: recordSource.recordId, receivingOrderIds: recordSource.orderIds, receivingDetailIds: recordSource.detailIds, requestId: recordSource.requestId } : {}),
+        ...(recordSource ? { ...(recordSource.consolidated ? { receivingRecordIds: recordSource.recordIds } : { receivingRecordId: recordSource.recordId }), receivingOrderIds: recordSource.orderIds, receivingDetailIds: recordSource.detailIds, requestId: recordSource.requestId } : {}),
         recipientName,
         shippingDate,
         items: printItems.map((item) => ({
@@ -713,7 +719,7 @@ export default function ShippingNotePrintPage() {
       message.success(editTask ? "出货单已更新" : "出货单任务已保存");
       resetTaskEditor();
       if (source && !editTask) {
-        navigate(`/receiving-records/${source.recordId}`);
+        navigate(source.consolidated ? "/receiving-records" : `/receiving-records/${source.recordId}`);
         return;
       }
       await loadTasks(editTask ? page : 1, size);
@@ -1022,7 +1028,7 @@ export default function ShippingNotePrintPage() {
         <div>
           <Typography.Title level={3}>出货单管理</Typography.Title>
           <Typography.Text type="secondary">
-            新建、编辑、预览和打印出货单；可从收货记录开单，也可手工选择明细。
+            新建、编辑、预览和打印出货单；可从收货明细勾选开单，也可手工选择明细。
           </Typography.Text>
         </div>
         <Space wrap>
@@ -1084,7 +1090,7 @@ export default function ShippingNotePrintPage() {
           editTask
             ? `编辑出货单：${editTask.taskNo || editTask.printNo}`
             : recordSource
-              ? `从收货记录开出货单：${recordSource.recordNo}`
+              ? recordSource.consolidated ? "从收货明细开出货单" : `从收货记录开出货单：${recordSource.recordNo}`
               : "新建出货单"
         }
         onCancel={closeTaskEditor}
@@ -1116,7 +1122,7 @@ export default function ShippingNotePrintPage() {
             />
           </Space>
         </div>
-        {receivingLocked ? <Typography.Paragraph type="secondary">按所选款明细行开单；每行必须收齐并满箱。要改选款，请返回收货记录重新勾选。</Typography.Paragraph> : null}
+        {receivingLocked ? <Typography.Paragraph type="secondary">按所选款明细行开单；每行必须收齐并满箱。要改选款，请返回收货明细重新勾选。</Typography.Paragraph> : null}
         <div className="print-transfer-layout" style={receivingLocked ? { gridTemplateColumns: "1fr" } : undefined}>
           <div className="page-panel print-transfer-panel" style={receivingLocked ? { display: "none" } : undefined}>
             <div className="print-transfer-heading">

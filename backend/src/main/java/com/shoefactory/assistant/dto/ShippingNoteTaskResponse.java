@@ -10,6 +10,7 @@ public class ShippingNoteTaskResponse {
 
     private Long id;
     private Long receivingRecordId;
+    private List<Long> receivingRecordIds;
     private String taskNo;
     private String printNo;
     private String recipientName;
@@ -43,6 +44,8 @@ public class ShippingNoteTaskResponse {
     public void setId(Long id) { this.id = id; }
     public Long getReceivingRecordId() { return receivingRecordId; }
     public void setReceivingRecordId(Long value) { receivingRecordId=value; }
+    public List<Long> getReceivingRecordIds() { return receivingRecordIds; }
+    public void setReceivingRecordIds(List<Long> value) { receivingRecordIds = value; }
     public String getTaskNo() { return taskNo; }
     public void setTaskNo(String taskNo) { this.taskNo = taskNo; }
     public String getPrintNo() { return printNo; }

@@ -18,6 +18,7 @@ interface ServerOrder {
     developmentNo: string;
     orderDetailId?: number;
     readyToShip?: boolean;
+    receivedInRecord?: boolean;
     boxes: ServerBox[];
   }[];
 }
@@ -63,14 +64,22 @@ async function allPages<T>(url: string): Promise<T[]> {
   }
 }
 function toRecord(record: ServerRecord): ReceivingRecord {
+  const sourceOrders = record.orders
+    .map((order) => ({
+      ...order,
+      lines: order.lines.filter(
+        (line) => line.receivedInRecord ?? line.boxes.some((box) => box.received),
+      ),
+    }))
+    .filter((order) => order.lines.length > 0);
   const isShipped = (order: ServerOrder, line: ServerOrder["lines"][number]) =>
     record.shippedOrderIds.includes(order.orderId) ||
     Boolean(record.shippedDetailIds?.includes(line.orderDetailId ?? 0));
-  const shippedLines = record.orders.flatMap((order) =>
+  const shippedLines = sourceOrders.flatMap((order) =>
     order.lines.filter((line) => isShipped(order, line)),
   ).length;
-  const totalLines = record.orders.flatMap((order) => order.lines).length;
-  const orders = record.orders.map((order) => {
+  const totalLines = sourceOrders.flatMap((order) => order.lines).length;
+  const orders = sourceOrders.map((order) => {
     const boxes = order.lines.flatMap((line) => line.boxes);
     const missingBoxes = boxes.filter((box) => !box.received).length;
     const shortBoxes = boxes.filter(
@@ -91,7 +100,7 @@ function toRecord(record: ServerRecord): ReceivingRecord {
         order.lines.every(
           (line) => line.boxes.length > 0 && (line.readyToShip !== false || isShipped(order, line)),
         ),
-      shipped: record.shippedOrderIds.includes(order.orderId),
+      shipped: order.lines.length > 0 && order.lines.every((line) => isShipped(order, line)),
       lines: order.lines.map((line) => ({
         dev: line.developmentNo,
         shipped: isShipped(order, line),

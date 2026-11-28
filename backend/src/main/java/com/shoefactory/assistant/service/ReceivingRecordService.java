@@ -394,12 +394,24 @@ public class ReceivingRecordService {
         );
     }
 
+
+    private Set<Long> receivedDetailIds(long recordId) {
+        return new HashSet<>(
+            db.queryForList(
+                "SELECT DISTINCT order_detail_id FROM receiving_record_box WHERE record_id=? AND received=1 AND order_detail_id IS NOT NULL",
+                Long.class,
+                recordId
+            )
+        );
+    }
+
     public Record get(long id) {
         var rows = db.queryForList("SELECT * FROM receiving_record WHERE id=?", id);
         if (rows.isEmpty()) throw new BusinessException("收货记录不存在：" + id);
         var head = rows.get(0);
         if ("CANCELLED".equals(head.get("status"))) return cancelledRecord(id, head);
         var result = new ArrayList<Order>();
+        var receivedDetails = receivedDetailIds(id);
         boolean cancellable = !batchHasShipping(id);
         var shipped = new ArrayList<Long>();
         var shippedDetailIds = new ArrayList<Long>();
@@ -436,6 +448,18 @@ public class ReceivingRecordService {
                 .values()
                 .stream()
                 .sorted(Comparator.comparing(OrderRecordDetail::getId))
+                .filter(
+                    d ->
+                        receivedDetails.contains(d.getId()) ||
+                        lines
+                            .getOrDefault(d.getId(), List.of())
+                            .stream()
+                            .anyMatch(
+                                box ->
+                                    box.received() &&
+                                    Long.valueOf(id).equals(box.receivedRecordId())
+                            )
+                )
                 .map(d ->
                     new Line(
                         orderId + "-" + d.getId(),
@@ -443,7 +467,8 @@ public class ReceivingRecordService {
                         d.getId(),
                         null,
                         lines.getOrDefault(d.getId(), List.of()),
-                        !detailShipments.contains(d.getId()) && lineReady(d, models, stock)
+                        !detailShipments.contains(d.getId()) && lineReady(d, models, stock),
+                        true
                     )
                 )
                 .toList();
@@ -467,7 +492,6 @@ public class ReceivingRecordService {
             cancellable
         );
     }
-
 
     private Record cancelledRecord(long recordId, Map<String, Object> head) {
         var result = new ArrayList<Order>();
@@ -511,6 +535,7 @@ public class ReceivingRecordService {
                     boxes
                         .entrySet()
                         .stream()
+                        .filter(e -> e.getValue().stream().anyMatch(Box::received))
                         .map(e ->
                             new Line(
                                 orderId + "-" + e.getKey(),
@@ -518,7 +543,8 @@ public class ReceivingRecordService {
                                 e.getKey() > 0 ? e.getKey() : null,
                                 null,
                                 e.getValue(),
-                                false
+                                false,
+                                true
                             )
                         )
                         .toList()
@@ -730,6 +756,7 @@ public class ReceivingRecordService {
         return new Draft(
             recordId,
             get(recordId).recordNo(),
+            List.of(recordId),
             orderIds,
             detailIds,
             orderIds
@@ -761,20 +788,20 @@ public class ReceivingRecordService {
 
     /** Caller holds all selected order locks before creating a shipment. */
     public void validateShipping(long recordId, List<OrderRecordDetail> selected) {
-        requireActive(recordId);
+        if (recordId > 0) requireActive(recordId);
         if (
             selected == null ||
             selected.isEmpty() ||
             selected.size() > 100 ||
             selected.stream().map(OrderRecordDetail::getId).distinct().count() != selected.size()
         ) throw new BusinessException("请选择有效的款明细行");
-        var allowedOrders = new HashSet<>(recordOrders(recordId));
+        Set<Long> allowedOrders = recordId > 0 ? new HashSet<>(recordOrders(recordId)) : null;
         var customers = new HashSet<Long>();
         var grouped = selected
             .stream()
             .collect(Collectors.groupingBy(OrderRecordDetail::getOrderId));
         for (long orderId : new TreeSet<>(grouped.keySet())) {
-            if (!allowedOrders.contains(orderId)) throw new BusinessException(
+            if (allowedOrders != null && !allowedOrders.contains(orderId)) throw new BusinessException(
                 "请选择该收货记录中的款明细行"
             );
             customers.add(order(orderId).getCustomerId());
@@ -792,6 +819,234 @@ public class ReceivingRecordService {
         if (customers.size() > 1) throw new BusinessException("不同工厂客户的款明细请分别开出货单");
     }
 
+    private List<ReceiptSource> sources(long detailId) {
+        return db.query(
+            "SELECT r.id,r.record_no,r.finished_at,r.operator,COUNT(*) AS box_count,SUM(b.actual_pairs) AS pairs FROM receiving_record_box b JOIN receiving_record r ON r.id=b.record_id WHERE b.order_detail_id=? AND b.received=1 AND r.status<>'CANCELLED' GROUP BY r.id,r.record_no,r.finished_at,r.operator ORDER BY r.finished_at DESC,r.id DESC",
+            (rs, n) ->
+                new ReceiptSource(
+                    rs.getLong("id"),
+                    rs.getString("record_no"),
+                    rs.getTimestamp("finished_at") == null
+                        ? null
+                        : rs.getTimestamp("finished_at").toLocalDateTime(),
+                    rs.getString("operator"),
+                    rs.getInt("box_count"),
+                    rs.getInt("pairs")
+                ),
+            detailId
+        );
+    }
+
+    private Line ledgerLine(
+        OrderRecordDetail detail,
+        Map<String, Expected> expected,
+        Map<String, Received> stock,
+        boolean shipped
+    ) {
+        var boxes = expected
+            .entrySet()
+            .stream()
+            .filter(e -> e.getValue().detail().getId().equals(detail.getId()))
+            .map(e -> {
+                var r = stock.get(e.getKey());
+                boolean valid = matches(e.getValue(), r);
+                return new Box(
+                    valid ? r.id() : 0,
+                    e.getValue().no(),
+                    e.getValue().pairs(),
+                    valid ? r.actual() : 0,
+                    valid,
+                    valid ? r.reason() : null,
+                    valid ? r.at() : null,
+                    valid ? r.recordId() : null
+                );
+            })
+            .toList();
+        return new Line(
+            detail.getOrderId() + "-" + detail.getId(),
+            detail.getDevelopmentNo(),
+            detail.getId(),
+            null,
+            boxes,
+            !shipped && lineReady(detail, expected, stock),
+            true
+        );
+    }
+
+    private Line ledgerSnapshot(OrderRecordDetail detail) {
+        var boxes = db.query(
+            "SELECT b.* FROM receiving_record_box b JOIN receiving_record r ON r.id=b.record_id WHERE b.order_detail_id=? AND b.received=1 AND r.status<>'CANCELLED' ORDER BY b.id",
+            (rs, n) ->
+                new Box(
+                    rs.getLong("id"),
+                    rs.getString("carton_no"),
+                    rs.getInt("expected_pairs"),
+                    rs.getInt("actual_pairs"),
+                    true,
+                    rs.getString("short_reason"),
+                    rs.getTimestamp("received_at").toLocalDateTime(),
+                    rs.getLong("record_id")
+                ),
+            detail.getId()
+        );
+        return new Line(
+            detail.getOrderId() + "-" + detail.getId(),
+            detail.getDevelopmentNo(),
+            detail.getId(),
+            null,
+            boxes,
+            false,
+            true
+        );
+    }
+
+    public PageResponse<ReceivedLine> receivedLines(
+        String keyword,
+        String shippingStatus,
+        int page,
+        int size
+    ) {
+        if (
+            !clean(shippingStatus).isEmpty() && !Set.of("未开单", "已开单").contains(shippingStatus)
+        ) throw new BusinessException("请选择已开单或未开单");
+        var ids = db.queryForList(
+            "SELECT DISTINCT b.order_detail_id FROM receiving_record_box b JOIN receiving_record r ON r.id=b.record_id WHERE b.received=1 AND b.order_detail_id IS NOT NULL AND r.status<>'CANCELLED'",
+            Long.class
+        );
+        var models = new HashMap<Long, Map<String, Expected>>();
+        var stocks = new HashMap<Long, Map<String, Received>>();
+        var issues = new HashMap<Long, String>();
+        var result = new ArrayList<ReceivedLine>();
+        String q = clean(keyword).toLowerCase(Locale.ROOT);
+        for (long id : ids) {
+            var detail = details.selectById(id);
+            if (detail == null) continue;
+            long orderId = detail.getOrderId();
+            var order = order(orderId);
+            if (!models.containsKey(orderId) && !issues.containsKey(orderId)) {
+                try {
+                    models.put(orderId, expected(orderId));
+                    stocks.put(orderId, received(orderId));
+                } catch (BusinessException ex) {
+                    issues.put(orderId, ex.getMessage());
+                }
+            }
+            boolean shipped = detailHasShipping(id);
+            String state = shipped ? "已开单" : "未开单";
+            if (!clean(shippingStatus).isEmpty() && !state.equals(shippingStatus)) continue;
+            var receipts = sources(id);
+            if (receipts.isEmpty()) continue;
+            String issue = issues.get(orderId);
+            var line =
+                issue == null
+                    ? ledgerLine(detail, models.get(orderId), stocks.get(orderId), shipped)
+                    : ledgerSnapshot(detail);
+            if (line.boxes().isEmpty()) {
+                line = ledgerSnapshot(detail);
+                issue = "装箱信息已变化，请先核对";
+            }
+            String search =
+                clean(order.getOrderNo()) +
+                " " +
+                clean(order.getCustomerName()) +
+                " " +
+                clean(detail.getDevelopmentNo()) +
+                " " +
+                receipts
+                    .stream()
+                    .map(r -> r.recordNo() + " " + clean(r.operator()))
+                    .collect(Collectors.joining(" "));
+            if (!q.isEmpty() && !search.toLowerCase(Locale.ROOT).contains(q)) continue;
+            var last = receipts
+                .stream()
+                .map(ReceiptSource::receivedAt)
+                .filter(Objects::nonNull)
+                .max(LocalDateTime::compareTo)
+                .orElse(null);
+            result.add(
+                new ReceivedLine(
+                    orderId,
+                    order.getOrderNo(),
+                    order.getCustomerName(),
+                    line,
+                    state,
+                    receipts,
+                    last,
+                    issue
+                )
+            );
+        }
+        result.sort(
+            Comparator.comparing(
+                ReceivedLine::lastReceivedAt,
+                Comparator.nullsLast(Comparator.reverseOrder())
+            ).thenComparing(r -> r.line().orderDetailId(), Comparator.reverseOrder())
+        );
+        return page(result, page, size);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
+    public Draft receivedLinesDraft(List<Long> detailIds) {
+        var selected = selectedDetails(detailIds);
+        validateShipping(0, selected);
+        var recordIds = validateReceivedSources(selected, null);
+        var orderIds = selected.stream().map(OrderRecordDetail::getOrderId).distinct().toList();
+        var packingDetails = orderIds
+            .stream()
+            .flatMap(id -> orderPacking(id).stream())
+            .filter(p ->
+                selected
+                    .stream()
+                    .anyMatch(d -> PackingDetailMatchUtil.isMatchingPackingDetail(d, p))
+            )
+            .toList();
+        return new Draft(
+            0,
+            "收货明细",
+            recordIds,
+            orderIds,
+            detailIds,
+            orderIds
+                .stream()
+                .map(id -> OrderRecordResponse.from(order(id)))
+                .toList(),
+            selected
+                .stream()
+                .map(d -> OrderRecordDetailResponse.from(d, List.of()))
+                .toList(),
+            packingDetails.stream().map(OrderPackingDetailResponse::from).toList()
+        );
+    }
+
+    public List<Long> validateReceivedSources(
+        List<OrderRecordDetail> selected,
+        List<Long> requested
+    ) {
+        var ids = selected
+            .stream()
+            .flatMap(d -> sources(d.getId()).stream())
+            .map(ReceiptSource::recordId)
+            .distinct()
+            .sorted()
+            .toList();
+        if (ids.isEmpty()) throw new BusinessException("所选款没有有效收货记录");
+        if (
+            requested != null &&
+            (requested.size() != ids.size() || !new HashSet<>(requested).equals(new HashSet<>(ids)))
+        ) throw new BusinessException("收货来源已变化，请刷新明细后重新选择");
+        return ids;
+    }
+
+    public List<Long> recordsForTask(long taskId) {
+        return db.queryForList(
+            "SELECT b.record_id FROM receiving_record_box b JOIN receiving_record r ON r.id=b.record_id JOIN shipping_note_task_item i ON i.source_detail_id=b.order_detail_id WHERE i.task_id=? AND b.received=1 AND r.status<>'CANCELLED' UNION SELECT record_id FROM receiving_record_shipping_line WHERE shipping_note_task_id=? UNION SELECT record_id FROM receiving_record_shipping_note WHERE shipping_note_task_id=?",
+            Long.class,
+            taskId,
+            taskId,
+            taskId
+        );
+    }
+
     public Long recordForTask(long taskId) {
         var rows = db.queryForList(
             "SELECT record_id FROM receiving_record_shipping_line WHERE shipping_note_task_id=? UNION SELECT record_id FROM receiving_record_shipping_note WHERE shipping_note_task_id=?",
@@ -802,11 +1057,11 @@ public class ReceivingRecordService {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
-    public void link(long recordId, List<OrderRecordDetail> selected, long taskId) {
+    public void link(Long recordId, List<OrderRecordDetail> selected, long taskId) {
         for (var detail : selected)
             db.update(
                 "INSERT INTO receiving_record_shipping_line(record_id,order_id,order_detail_id,shipping_note_task_id) VALUES(?,?,?,?)",
-                recordId,
+                recordId != null ? recordId : sources(detail.getId()).get(0).recordId(),
                 detail.getOrderId(),
                 detail.getId(),
                 taskId

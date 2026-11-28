@@ -34,7 +34,7 @@ export function getLineStats(line: ReceivingRecordLine) {
 
 export function getLineStatus(
   line: ReceivingRecordLine,
-  record: ReceivingRecord,
+  record: Pick<ReceivingRecord, "cancelled" | "shippedOrderIds" | "shippedDetailIds">,
   orderId: number,
 ): ReceivingOrderStatus {
   if (record.cancelled) return "已取消";
@@ -50,12 +50,20 @@ export function getLineStatus(
   return "已齐套";
 }
 
+export function hasRecordReceipt(line: ReceivingRecordLine) {
+  return line.receivedInRecord ?? line.boxes.some((box) => box.received);
+}
+
 export function getRecordStats(record: ReceivingRecord) {
   const orderIds = new Set(record.orders.map((order) => order.orderId));
   const shippedOrderCount = record.shippedOrderIds.filter((id) => orderIds.has(id)).length;
-  const lines = record.orders.flatMap((order) => order.lines);
+  const lines = record.orders.flatMap((order) => order.lines.filter(hasRecordReceipt));
   const shippedLineCount = record.orders
-    .flatMap((order) => order.lines.map((line) => getLineStatus(line, record, order.orderId)))
+    .flatMap((order) =>
+      order.lines
+        .filter(hasRecordReceipt)
+        .map((line) => getLineStatus(line, record, order.orderId)),
+    )
     .filter((status) => status === "已开单").length;
   return {
     lineCount: lines.length,

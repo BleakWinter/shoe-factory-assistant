@@ -92,7 +92,8 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
         var orderIds=selectedOrderDetails.stream().map(OrderRecordDetail::getOrderId).distinct().sorted().toList();
         receiving.lockOrders(orderIds);
         Long receivingRecordId=request.getReceivingRecordId();
-        if(receivingRecordId!=null) {
+        boolean receivingSource = receivingRecordId != null || request.getReceivingRecordIds() != null;
+        if(receivingSource) {
             if(request.getRequestId()==null || !request.getRequestId().matches("[A-Za-z0-9_-]{8,60}"))
                 throw new BusinessException("收货开单需要有效的请求号");
             var selectedIds = selectedOrderDetails.stream().map(OrderRecordDetail::getId).collect(Collectors.toSet());
@@ -104,13 +105,15 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
             Long replay=receiving.taskForRequest("RC-"+request.getRequestId());
             if(replay!=null) {
                 var saved=getShippingNoteTask(replay);
-                if(!receivingRecordId.equals(saved.getReceivingRecordId()) ||
+                if((receivingRecordId != null && !receivingRecordId.equals(saved.getReceivingRecordId())) ||
+                        (request.getReceivingRecordIds()!=null && !new java.util.HashSet<>(request.getReceivingRecordIds()).equals(new java.util.HashSet<>(saved.getReceivingRecordIds()))) ||
                         !saved.getItems().stream().map(ShippingNoteItemRequest::getSourceDetailId).collect(Collectors.toSet()).equals(
                                 selectedOrderDetails.stream().map(OrderRecordDetail::getId).collect(Collectors.toSet())))
                     throw new BusinessException("开单请求号已用于不同内容");
                 return saved;
             }
-            receiving.validateShipping(receivingRecordId,selectedOrderDetails);
+            receiving.validateShipping(receivingRecordId == null ? 0 : receivingRecordId,selectedOrderDetails);
+            if (request.getReceivingRecordIds()!=null) receiving.validateReceivedSources(selectedOrderDetails,request.getReceivingRecordIds());
         } else receiving.checkManualShipping(selectedOrderDetails);
         Map<Long, OrderRecord> orderMap = loadOrdersByOrderDetails(selectedOrderDetails);
         Long customerId = resolveCustomerId(orderMap);
@@ -121,8 +124,8 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
         ShippingNoteTask task = new ShippingNoteTask();
         task.setTaskNo(FileStorageUtil.newBusinessNo("SH"));
         task.setCustomerId(customerId);
-        task.setSourceType(receivingRecordId==null?1:4);
-        if(receivingRecordId!=null) task.setRequestId("RC-"+request.getRequestId());
+        task.setSourceType(receivingSource?4:1);
+        if(receivingSource) task.setRequestId("RC-"+request.getRequestId());
         task.setRecipientName(firstText(request.getRecipientName(),
                 customerId == null ? "达为鞋业" : customers.require(customerId).getRecipientName()));
         task.setShippingDate(request.getShippingDate() == null ? LocalDate.now() : request.getShippingDate());
@@ -136,7 +139,7 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
             shippingNoteTaskItemMapper.insert(item);
         }
 
-        if(receivingRecordId!=null) receiving.link(receivingRecordId,selectedOrderDetails,task.getId());
+        if(receivingSource) receiving.link(receivingRecordId,selectedOrderDetails,task.getId());
         return getShippingNoteTask(task.getId());
     }
 
@@ -164,7 +167,7 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
         List<ShippingNoteTaskResponse> records = resultPage.getRecords().stream()
                 .map(task -> {
                     var response=ShippingNoteTaskResponse.from(task,List.of());
-                    if(Integer.valueOf(4).equals(task.getSourceType())) response.setReceivingRecordId(receiving.recordForTask(task.getId()));
+                    if(Integer.valueOf(4).equals(task.getSourceType())) { response.setReceivingRecordId(receiving.recordForTask(task.getId())); response.setReceivingRecordIds(receiving.recordsForTask(task.getId())); }
                     return response;
                 })
                 .toList();
@@ -374,7 +377,7 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
                 ))
                 .toList();
         var response=ShippingNoteTaskResponse.from(task,responseItems);
-        if(Integer.valueOf(4).equals(task.getSourceType())) response.setReceivingRecordId(receiving.recordForTask(taskId));
+        if(Integer.valueOf(4).equals(task.getSourceType())) { response.setReceivingRecordId(receiving.recordForTask(taskId)); response.setReceivingRecordIds(receiving.recordsForTask(taskId)); }
         return response;
     }
 

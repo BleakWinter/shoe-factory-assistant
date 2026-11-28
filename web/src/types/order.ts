@@ -365,6 +365,7 @@ export interface ShippingNoteItem {
 
 export interface ShippingNoteTask {
   receivingRecordId?: number;
+  receivingRecordIds?: number[];
   id: number;
   taskNo?: string;
   printNo: string;
@@ -388,6 +389,7 @@ export type ShippingNoteRecord = ShippingNoteTask;
 
 export interface ShippingNoteCreatePayload {
   receivingRecordId?: number;
+  receivingRecordIds?: number[];
   receivingOrderIds?: number[];
   receivingDetailIds?: number[];
   requestId?: string;
