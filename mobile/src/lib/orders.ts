@@ -1,9 +1,4 @@
-import type {
-  Line,
-  Order,
-  ReceivingRecord,
-  RecordOrder,
-} from "../types";
+import type { Line, Order, ReceivingRecord, RecordOrder } from "../types";
 
 export function nowTime() {
   const now = new Date();
@@ -63,6 +58,7 @@ export function lineReceiving(line: Line) {
 }
 
 export function lineReceiveLabel(line: Line) {
+  if (line.shipped) return { text: "已开单", tone: "blue" };
   const { totalBoxes, receivedBoxes, shortBoxes } = lineReceiving(line);
   if (receivedBoxes === 0) {
     return { text: "待收", tone: "gray" };
@@ -95,15 +91,24 @@ export function orderStats(order: Order) {
 
 export function orderStatus(order: Order, records: ReceivingRecord[]) {
   if (order.receivingError) return "待修正";
+  if (order.lines.length && order.lines.every((line) => line.shipped)) return "已开单";
+  if (order.lines.some((line) => line.shipped)) return "部分开单";
   const stats = orderStats(order);
   if (stats.totalBoxes === 0) return "待装箱单";
-  if (records.some((record) => record.status !== "已取消" && record.shippedOrderIds?.includes(order.id))) return "已开单";
+  if (
+    records.some(
+      (record) => record.status !== "已取消" && record.shippedOrderIds?.includes(order.id),
+    )
+  )
+    return "已开单";
   if (stats.shortBoxes > 0) return "未满";
   if (stats.missingBoxes > 0) {
     return "待满箱";
   }
-  const hasRecord = records.some((record) =>
-    record.status !== "已取消" && record.orders.some((recordOrder) => recordOrder.id === order.id),
+  const hasRecord = records.some(
+    (record) =>
+      record.status !== "已取消" &&
+      record.orders.some((recordOrder) => recordOrder.id === order.id),
   );
   if (hasRecord) {
     return "待开单";
@@ -115,7 +120,7 @@ export function orderStatus(order: Order, records: ReceivingRecord[]) {
 }
 
 export function tagTone(text: string) {
-  if (text === "待开单") {
+  if (text === "待开单" || text === "部分开单" || text === "已开单") {
     return "blue";
   }
   if (["已收齐", "已收货", "已齐套", "满箱"].includes(text)) {
@@ -132,6 +137,7 @@ export function tagTone(text: string) {
 
 export function recordOrderTag(order: RecordOrder) {
   if (order.shipped) return { text: "已开单", tone: "blue" };
+  if (order.lines.some((line) => line.shipped)) return { text: "部分开单", tone: "blue" };
   if (order.complete) {
     return { text: "已齐套", tone: "green" };
   }

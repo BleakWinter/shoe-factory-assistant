@@ -160,3 +160,11 @@ homeserver 的预警配置在 `shoe-factory-prod` 命名空间的 `shoe-factory-
 /data/shoe-factory-assistant/files/年份/月/images
 /data/shoe-factory-assistant/files/年份/月/pdf
 ```
+
+## 收货按款明细行开单
+
+收货开单以订单明细 ID 为单位：该行所有应收箱均已收齐、实收双数等于应装双数，且装箱覆盖该行箱数与双数后，即可单独开单。同一订单的其他行可继续收货、补满和开单。已开行不可重复开单；删除对应出货单后可重新选择该行。
+
+已有收货表的环境先执行 `sql/upgrade_receiving_line_shipping.sql`，再发布后端及双端前端。脚本只新增按明细行关联表，可重复执行；旧整单关联表保留，旧出货单可继续查看和删除。新库的 `sql/add_receiving_record.sql` 已包含该表。
+
+PC 在收货记录中勾选款明细行，开单编辑器只带入所选行。取消收货只检查本批实际收过的行是否已开单；同订单其他行已开单不阻止取消未出批次。

@@ -25,7 +25,10 @@ public final class ReceivingDtos {
 
     public record Fill(@NotNull @Positive Long orderId, @NotBlank String cartonNo) {}
 
-    public record Selection(@NotEmpty @Size(max = 100) List<@NotNull @Positive Long> orderIds) {}
+    public record Selection(
+        @Size(max = 100) List<@NotNull @Positive Long> detailIds,
+        @Size(max = 100) List<@NotNull @Positive Long> orderIds
+    ) {}
 
     public record Box(
         long id,
@@ -43,7 +46,8 @@ public final class ReceivingDtos {
         String developmentNo,
         Long orderDetailId,
         Long packingDetailId,
-        List<Box> boxes
+        List<Box> boxes,
+        boolean readyToShip
     ) {}
 
     public record Order(long orderId, String orderNo, String customerName, List<Line> lines) {}
@@ -58,6 +62,7 @@ public final class ReceivingDtos {
         int receivedPairs,
         int shortBoxCount,
         List<Long> shippedOrderIds,
+        List<Long> shippedDetailIds,
         List<Order> orders,
         boolean cancelled,
         boolean cancellable
@@ -67,6 +72,7 @@ public final class ReceivingDtos {
         long recordId,
         String recordNo,
         List<Long> orderIds,
+        List<Long> detailIds,
         List<OrderRecordResponse> orders,
         List<OrderRecordDetailResponse> details,
         List<OrderPackingDetailResponse> packingDetails
@@ -79,7 +85,8 @@ public final class ReceivingDtos {
         String dev,
         int pairs,
         Map<String, Integer> sizes,
-        List<MobileBox> boxes
+        List<MobileBox> boxes,
+        boolean shipped
     ) {}
 
     public record MobileOrder(

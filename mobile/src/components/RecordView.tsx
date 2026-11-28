@@ -96,7 +96,6 @@ export function RecordView({ record, mode, cancelling, onCancel }: RecordViewPro
         </div>
       ) : null}
 
-
       {record.orders.map((order) => {
         const tag = cancelled ? { text: "已取消", tone: "gray" } : recordOrderTag(order);
         return (
@@ -116,7 +115,9 @@ export function RecordView({ record, mode, cancelling, onCancel }: RecordViewPro
               <div className="record-line" key={`${line.dev}-${lineIndex}`}>
                 <div className="row">
                   <span className="meta small muted">
-                    {line.dev} · 收 {line.rec}/{line.total}
+                    {line.dev}
+                    {line.shipped ? " · 已开单" : line.complete ? " · 已齐套" : ""} · 收 {line.rec}/
+                    {line.total}
                     {line.short ? ` · 未满 ${line.short} 箱` : ""}
                   </span>
                   {line.missing.length > 0 ? (
@@ -153,12 +154,11 @@ export function RecordView({ record, mode, cancelling, onCancel }: RecordViewPro
         );
       })}
 
-
       {!cancelled && (
         <div className="hintcard">
           {mode === "result"
-            ? "手机只到收货记录；到 PC 打开这张记录，挑可出的订单开出货单。未满箱补满后再打印，其余订单留工厂仓库。"
-            : "PC 按订单状态挑可出：已齐套的可以直接开出货单；未满或缺箱的留仓/先处理，其余订单不打印。"}
+            ? "到 PC 打开这张记录，勾选已收齐且满箱的款明细行开单；其他款继续等货。"
+            : "PC 按款明细行开单：一行收齐且满箱即可出，不必等待同订单其他款。"}
         </div>
       )}
     </>

@@ -28,6 +28,8 @@ interface ReceivingRecordRow {
   receivedPairs: number;
   shortBoxCount: number;
   shippedOrderCount: number;
+  lineCount: number;
+  shippedLineCount: number;
 }
 
 const statusOptions = [
@@ -126,10 +128,10 @@ export default function ReceivingRecordListPage() {
         render: (value: number) => (value > 0 ? <span className="receiving-warning">{value}</span> : value),
       },
       {
-        title: "开单进度",
+        title: "已开款 / 总款",
         width: 100,
         align: "right",
-        render: (_, row) => `${row.shippedOrderCount} / ${row.orderCount}`,
+        render: (_, row) => `${row.shippedLineCount} / ${row.lineCount}`,
       },
       {
         title: "状态",
@@ -164,7 +166,7 @@ export default function ReceivingRecordListPage() {
         <div>
           <Typography.Title level={3}>收货记录</Typography.Title>
           <Typography.Text type="secondary">
-            手机收货结束后生成；PC 在这里补满箱、挑可出订单开出出货单。
+            手机收货结束后生成；PC 在这里补满箱、勾选已收齐满箱的款明细行开出货单。
           </Typography.Text>
         </div>
         <Space wrap>

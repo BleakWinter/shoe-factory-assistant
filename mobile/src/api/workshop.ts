@@ -14,7 +14,12 @@ interface ServerOrder {
   orderId: number;
   orderNo: string;
   customerName?: string;
-  lines: { developmentNo: string; boxes: ServerBox[] }[];
+  lines: {
+    developmentNo: string;
+    orderDetailId?: number;
+    readyToShip?: boolean;
+    boxes: ServerBox[];
+  }[];
 }
 interface ServerRecord {
   id: number;
@@ -25,6 +30,7 @@ interface ServerRecord {
   receivedPairs: number;
   shortBoxCount: number;
   shippedOrderIds: number[];
+  shippedDetailIds?: number[];
   cancelled?: boolean;
   cancellable?: boolean;
   orders: ServerOrder[];
@@ -57,6 +63,13 @@ async function allPages<T>(url: string): Promise<T[]> {
   }
 }
 function toRecord(record: ServerRecord): ReceivingRecord {
+  const isShipped = (order: ServerOrder, line: ServerOrder["lines"][number]) =>
+    record.shippedOrderIds.includes(order.orderId) ||
+    Boolean(record.shippedDetailIds?.includes(line.orderDetailId ?? 0));
+  const shippedLines = record.orders.flatMap((order) =>
+    order.lines.filter((line) => isShipped(order, line)),
+  ).length;
+  const totalLines = record.orders.flatMap((order) => order.lines).length;
   const orders = record.orders.map((order) => {
     const boxes = order.lines.flatMap((line) => line.boxes);
     const missingBoxes = boxes.filter((box) => !box.received).length;
@@ -75,10 +88,17 @@ function toRecord(record: ServerRecord): ReceivingRecord {
         boxes.length > 0 &&
         !missingBoxes &&
         !shortBoxes &&
-        order.lines.every((line) => line.boxes.length > 0),
+        order.lines.every(
+          (line) => line.boxes.length > 0 && (line.readyToShip !== false || isShipped(order, line)),
+        ),
       shipped: record.shippedOrderIds.includes(order.orderId),
       lines: order.lines.map((line) => ({
         dev: line.developmentNo,
+        shipped: isShipped(order, line),
+        complete:
+          line.readyToShip ??
+          (line.boxes.length > 0 &&
+            line.boxes.every((box) => box.received && box.actualPairs === box.expectedPairs)),
         total: line.boxes.length,
         rec: line.boxes.filter((box) => box.received).length,
         short: line.boxes.filter((box) => box.received && box.actualPairs < box.expectedPairs)
@@ -102,9 +122,9 @@ function toRecord(record: ServerRecord): ReceivingRecord {
     cancellable: record.cancellable ?? (!record.cancelled && !record.shippedOrderIds.length),
     status: record.cancelled
       ? "已取消"
-      : record.shippedOrderIds.length === orders.length && orders.length > 0
+      : shippedLines === totalLines && totalLines > 0
         ? "已完成"
-        : record.shippedOrderIds.length
+        : shippedLines
           ? "部分开单"
           : "待开单",
     time: record.finishedAt.replace("T", " ").slice(0, 16),
@@ -117,6 +137,7 @@ function toRecord(record: ServerRecord): ReceivingRecord {
       ? 0
       : orders.filter((order) => !order.missingBoxes && order.shortBoxes > 0).length,
     shippedOrderIds: record.shippedOrderIds,
+    shippedDetailIds: record.shippedDetailIds,
     orders,
   };
 }

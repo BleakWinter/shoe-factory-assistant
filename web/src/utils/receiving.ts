@@ -2,7 +2,6 @@ import type {
   ReceivingOrderStatus,
   ReceivingRecord,
   ReceivingRecordLine,
-  ReceivingRecordOrder,
   ReceivingRecordStatus,
 } from "../types/receiving";
 
@@ -33,52 +32,34 @@ export function getLineStats(line: ReceivingRecordLine) {
   };
 }
 
-export function getOrderStats(order: ReceivingRecordOrder) {
-  let totalBoxes = 0;
-  let receivedBoxes = 0;
-  let shortBoxes = 0;
-  let missingBoxes = 0;
-  let expectedPairs = 0;
-  let actualPairs = 0;
-  for (const line of order.lines) {
-    const stats = getLineStats(line);
-    totalBoxes += stats.totalBoxes;
-    receivedBoxes += stats.receivedBoxes;
-    shortBoxes += stats.shortBoxes;
-    missingBoxes += stats.missingBoxes;
-    expectedPairs += stats.expectedPairs;
-    actualPairs += stats.actualPairs;
-  }
-  return { totalBoxes, receivedBoxes, shortBoxes, missingBoxes, expectedPairs, actualPairs };
-}
-
-export function getOrderStatus(
-  order: ReceivingRecordOrder,
-  shippedOrderIds: number[],
-  cancelled = false,
+export function getLineStatus(
+  line: ReceivingRecordLine,
+  record: ReceivingRecord,
+  orderId: number,
 ): ReceivingOrderStatus {
-  if (cancelled) return "已取消";
-  if (shippedOrderIds.includes(order.orderId)) {
-    return "已开单";
-  }
-  const stats = getOrderStats(order);
+  if (record.cancelled) return "已取消";
   if (
-    stats.missingBoxes > 0 ||
-    !order.lines.length ||
-    order.lines.some((line) => !line.boxes.length)
-  ) {
-    return "缺箱";
-  }
-  if (stats.shortBoxes > 0) {
-    return "未满";
-  }
+    record.shippedDetailIds?.includes(line.orderDetailId ?? 0) ||
+    record.shippedOrderIds.includes(orderId)
+  )
+    return "已开单";
+  const stats = getLineStats(line);
+  if (!stats.totalBoxes || stats.missingBoxes) return "缺箱";
+  if (stats.shortBoxes) return "未满";
+  if (line.readyToShip === false) return "待核对";
   return "已齐套";
 }
 
 export function getRecordStats(record: ReceivingRecord) {
   const orderIds = new Set(record.orders.map((order) => order.orderId));
   const shippedOrderCount = record.shippedOrderIds.filter((id) => orderIds.has(id)).length;
+  const lines = record.orders.flatMap((order) => order.lines);
+  const shippedLineCount = record.orders
+    .flatMap((order) => order.lines.map((line) => getLineStatus(line, record, order.orderId)))
+    .filter((status) => status === "已开单").length;
   return {
+    lineCount: lines.length,
+    shippedLineCount,
     orderCount: record.orders.length,
     receivedBoxCount: record.receivedBoxCount,
     receivedPairs: record.receivedPairs,
@@ -90,10 +71,10 @@ export function getRecordStats(record: ReceivingRecord) {
 export function getRecordStatus(record: ReceivingRecord): ReceivingRecordStatus {
   if (record.cancelled) return "已取消";
   const stats = getRecordStats(record);
-  if (stats.orderCount > 0 && stats.shippedOrderCount === stats.orderCount) {
+  if (stats.lineCount > 0 && stats.shippedLineCount === stats.lineCount) {
     return "已完成";
   }
-  if (stats.shippedOrderCount > 0) {
+  if (stats.shippedLineCount > 0) {
     return "部分开单";
   }
   return "待开单";
@@ -101,6 +82,7 @@ export function getRecordStatus(record: ReceivingRecord): ReceivingRecordStatus 
 
 export function orderStatusColor(status: ReceivingOrderStatus) {
   if (status === "已取消") return "default";
+  if (status === "待核对") return "red";
   if (status === "已齐套") {
     return "green";
   }

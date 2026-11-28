@@ -1,5 +1,5 @@
 -- 收货记录相关表；先选择实际使用的业务数据库。
--- 只新增三张表：收货记录头、箱明细、记录与出货单的可选关联；不改老 shipping_note_task。
+-- 新增收货记录头、箱明细、历史整单关联和按款明细行关联；不改老 shipping_note_task。
 -- 可重复执行。PC 仍按老逻辑直接创建出货单；从收货记录开单时才写关联表。
 
 CREATE TABLE IF NOT EXISTS `receiving_record` (
@@ -60,3 +60,18 @@ CREATE TABLE IF NOT EXISTS `receiving_record_shipping_note` (
   UNIQUE KEY `uk_receiving_order_shipped` (`order_id`),
   KEY `idx_receiving_record_shipping_note_task` (`shipping_note_task_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='收货记录与出货单的可选关联；老逻辑直接建单不写此表';
+
+-- 按订单明细行关联；旧 receiving_record_shipping_note 保留用于读取历史整单关联。
+CREATE TABLE IF NOT EXISTS `receiving_record_shipping_line` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `record_id` bigint NOT NULL,
+  `order_id` bigint NOT NULL,
+  `order_detail_id` bigint NOT NULL,
+  `shipping_note_task_id` bigint NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_receiving_detail_shipped` (`order_detail_id`),
+  KEY `idx_receiving_line_record` (`record_id`),
+  KEY `idx_receiving_line_order` (`order_id`),
+  KEY `idx_receiving_line_task` (`shipping_note_task_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='收货记录与按款明细行开出的出货单关联';

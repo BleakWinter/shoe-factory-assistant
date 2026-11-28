@@ -14,6 +14,7 @@ export interface ReceivingRecordLine {
   developmentNo: string;
   orderDetailId?: number;
   packingDetailId?: number;
+  readyToShip?: boolean;
   boxes: ReceivingRecordBox[];
 }
 
@@ -36,10 +37,11 @@ export interface ReceivingRecord {
   finishedAt?: string;
   createdAt?: string;
   shippedOrderIds: number[];
+  shippedDetailIds?: number[];
   orders: ReceivingRecordOrder[];
 }
 
-export type ReceivingOrderStatus = "已齐套" | "未满" | "缺箱" | "已开单" | "已取消";
+export type ReceivingOrderStatus = "已齐套" | "未满" | "缺箱" | "已开单" | "已取消" | "待核对";
 export type ReceivingRecordStatus = "待开单" | "部分开单" | "已完成" | "已取消";
 
 export interface ReceivingRecordQueryParams {

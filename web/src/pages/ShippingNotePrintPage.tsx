@@ -296,6 +296,7 @@ export default function ShippingNotePrintPage() {
     recordId: number;
     recordNo: string;
     orderIds: number[];
+    detailIds: number[];
     requestId: string;
   } | null>(null);
   const [taskForm] = Form.useForm<ShippingNoteTaskQueryParams>();
@@ -500,31 +501,31 @@ export default function ShippingNotePrintPage() {
 
   useEffect(() => {
     const recordIdParam = searchParams.get("receivingRecordId");
-    const orderIdsParam = searchParams.get("orderIds") || "";
+    const detailIdsParam = searchParams.get("detailIds") || "";
     if (!recordIdParam) {
       recordPrefillRef.current = null;
       return;
     }
-    const prefillKey = `${recordIdParam}:${orderIdsParam}`;
+    const prefillKey = `${recordIdParam}:${detailIdsParam}`;
     if (recordPrefillRef.current === prefillKey) {
       return;
     }
     recordPrefillRef.current = prefillKey;
 
     const recordId = Number(recordIdParam);
-    const orderIds = orderIdsParam
+    const detailIds = detailIdsParam
       .split(",")
       .map(Number)
       .filter((id) => Number.isFinite(id) && id > 0);
-    if (!recordId || orderIds.length === 0) {
+    if (!recordId || detailIds.length === 0) {
       setSearchParams({}, { replace: true });
-      message.warning("缺少收货记录或订单参数");
+      message.warning("缺少收货记录或款明细参数");
       return;
     }
 
     void (async () => {
       try {
-        const draft = await fetchReceivingShippingDraft(recordId, orderIds);
+        const draft = await fetchReceivingShippingDraft(recordId, detailIds);
         const selectedOrders = draft.orders;
         const items = draft.details.map((detail) =>
           buildShippingItemFromOrderDetail(
@@ -534,7 +535,7 @@ export default function ShippingNotePrintPage() {
           ),
         );
         if (items.length === 0) {
-          message.warning("选中的订单没有可开单的明细");
+          message.warning("选中的款明细无法开单");
           return;
         }
 
@@ -555,6 +556,7 @@ export default function ShippingNotePrintPage() {
           recordId: draft.recordId,
           recordNo: draft.recordNo,
           orderIds: draft.orderIds,
+          detailIds: draft.detailIds,
           requestId: newRequestId(),
         });
         setTaskEditorOpen(true);
@@ -694,7 +696,7 @@ export default function ShippingNotePrintPage() {
     setSaving(true);
     try {
       const payload = {
-        ...(recordSource ? { receivingRecordId: recordSource.recordId, receivingOrderIds: recordSource.orderIds, requestId: recordSource.requestId } : {}),
+        ...(recordSource ? { receivingRecordId: recordSource.recordId, receivingOrderIds: recordSource.orderIds, receivingDetailIds: recordSource.detailIds, requestId: recordSource.requestId } : {}),
         recipientName,
         shippingDate,
         items: printItems.map((item) => ({
@@ -1114,7 +1116,7 @@ export default function ShippingNotePrintPage() {
             />
           </Space>
         </div>
-        {receivingLocked ? <Typography.Paragraph type="secondary">收货记录按整单开出货单，明细不可拆改；如需重新选择订单，请取消后返回收货记录。</Typography.Paragraph> : null}
+        {receivingLocked ? <Typography.Paragraph type="secondary">按所选款明细行开单；每行必须收齐并满箱。要改选款，请返回收货记录重新勾选。</Typography.Paragraph> : null}
         <div className="print-transfer-layout" style={receivingLocked ? { gridTemplateColumns: "1fr" } : undefined}>
           <div className="page-panel print-transfer-panel" style={receivingLocked ? { display: "none" } : undefined}>
             <div className="print-transfer-heading">

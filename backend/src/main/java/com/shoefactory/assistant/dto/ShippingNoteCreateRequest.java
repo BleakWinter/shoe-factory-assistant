@@ -12,6 +12,7 @@ public class ShippingNoteCreateRequest {
     private LocalDate shippingDate;
     private Long receivingRecordId;
     private List<Long> receivingOrderIds;
+    private List<Long> receivingDetailIds;
     private String requestId;
     @Valid
     @NotEmpty
@@ -27,6 +28,8 @@ public class ShippingNoteCreateRequest {
     public void setReceivingRecordId(Long value) { receivingRecordId = value; }
     public List<Long> getReceivingOrderIds() { return receivingOrderIds; }
     public void setReceivingOrderIds(List<Long> value) { receivingOrderIds = value; }
+    public List<Long> getReceivingDetailIds() { return receivingDetailIds; }
+    public void setReceivingDetailIds(List<Long> value) { receivingDetailIds = value; }
     public String getRequestId() { return requestId; }
     public void setRequestId(String value) { requestId = value; }
 }

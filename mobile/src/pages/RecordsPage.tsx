@@ -110,8 +110,8 @@ export function RecordsPage({
                   {record.status === "已取消"
                     ? "收货已取消，本次箱子可重新收货"
                     : record.shortCount
-                      ? `本次有 ${record.shortCount} 箱未满 · 到 PC 判断哪些订单能出`
-                      : "本次全部满箱 · 到 PC 开出货单"}
+                      ? `本次有 ${record.shortCount} 箱未满 · 到 PC 查看哪些款已齐套`
+                      : "本次箱子已满 · 到 PC 按款明细开单"}
                 </div>
                 <div className="row record-card-foot">
                   <span className="meta small muted">一次收货 = 一张收货记录</span>

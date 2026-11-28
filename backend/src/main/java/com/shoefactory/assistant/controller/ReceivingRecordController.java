@@ -63,6 +63,6 @@ public class ReceivingRecordController {
 
     @PostMapping("/receiving-records/{id}/shipping-draft")
     public ApiResponse<Draft> draft(@PathVariable long id, @Valid @RequestBody Selection selection) {
-        return ApiResponse.ok(service.draft(id, selection.orderIds()));
+        return ApiResponse.ok(selection.detailIds() != null ? service.draft(id, selection.detailIds()) : service.legacyDraft(id, selection.orderIds()));
     }
 }

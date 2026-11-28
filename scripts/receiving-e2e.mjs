@@ -48,6 +48,24 @@ async function finishReceipt() {
   await hasText(mobile, "已生成收货记录");
   return body.data;
 }
+async function shipOneLine(recordId, developmentNo) {
+  await pc.goto(`${webUrl}/receiving-records/${recordId}`);
+  const row = pc.locator(".ant-table-row").filter({ hasText: developmentNo });
+  await row.getByText("已齐套", { exact: true }).waitFor();
+  await row.getByRole("checkbox").check();
+  await pc.locator(".receiving-action-bar").getByRole("button", { name: /开出货单/ }).click();
+  const editor = pc.locator(".ant-modal-content").filter({ hasText: "从收货记录开出货单" });
+  await editor.waitFor();
+  assert.equal(await editor.locator(".print-transfer-panel:visible .ant-table-row").count(), 1);
+  assert.equal(await editor.getByRole("checkbox").count(), 0);
+  const response = pc.waitForResponse(r => r.url().endsWith("/api/shipping-note-tasks") && r.request().method() === "POST");
+  await editor.getByRole("button", { name: "保存任务", exact: true }).click();
+  const result = await (await response).json();
+  assert.equal(result.success, true, result.message);
+  assert.equal(result.data.items.length, 1);
+  await pc.waitForURL(`**/receiving-records/${recordId}`);
+  return result.data;
+}
 try {
   let ready = false;
   for (let attempt = 0; attempt < 30; attempt++) {
@@ -116,7 +134,7 @@ try {
   console.log("PASS mobile receipt, pending draft recovery, refresh safety and split receipts");
 
   await pc.goto(`${webUrl}/receiving-records/${first.id}`);
-  const row = pc.locator(".ant-table-row").filter({ hasText: "26251" });
+  const row = pc.locator(".ant-table-row").filter({ hasText: "A102" });
   await row.waitFor();
   assert.equal(await row.getByRole("checkbox").isDisabled(), true);
   assert.match(await row.innerText(), /未满/);
@@ -136,6 +154,7 @@ try {
   assert.equal((await (await fill).json()).success, true);
   await row.getByText("已齐套", { exact: true }).waitFor();
   await row.getByRole("checkbox").check();
+  await pc.locator(".ant-table-row").filter({ hasText: "A103" }).getByRole("checkbox").check();
   await pc
     .locator(".receiving-action-bar")
     .getByRole("button", { name: /开出货单/ })
@@ -172,7 +191,7 @@ try {
     "390px mobile must not overflow",
   );
   console.log(
-    "PASS PC fill, whole-order editor, part isolation and mobile/PC shared shipping status",
+    "PASS PC fill, selected-line editor, part isolation and mobile/PC shared shipping status",
   );
   await mobile.locator(".card.tap").filter({ hasText: first.recordNo }).click();
   assert.equal(await mobile.getByRole("button", { name: "取消收货", exact: true }).isDisabled(), true);
@@ -203,7 +222,7 @@ try {
   await pc.goto(`${webUrl}/receiving-records/${first.id}`);
   await pc
     .locator(".ant-table-row")
-    .filter({ hasText: "26251" })
+    .filter({ hasText: "A102" })
     .getByText("已齐套", { exact: true })
     .waitFor();
   console.log("PASS delete shipment restores orders to ready state");
@@ -258,6 +277,47 @@ try {
   await pc.screenshot({ path: `${output}/pc-cancelled.png`, fullPage: true });
   assert.deepEqual(errors, []);
   console.log("PASS mobile/PC cancellation, confirmation dismissal, split-batch stock isolation, shipment guards, cancelled history and receiving again");
+
+  await mobile.getByRole("button", { name: "完成", exact: true }).click();
+  await receiveBox("26251", "002");
+  const lineBatch = await finishReceipt();
+  await pc.goto(`${webUrl}/receiving-records/${lineBatch.id}`);
+  await pc.locator(".ant-table-row").filter({ hasText: "A102" }).getByText("已齐套", { exact: true }).waitFor();
+  assert.equal(await pc.locator(".ant-table-row").filter({ hasText: "A103" }).getByRole("checkbox").isDisabled(), true);
+  await pc.screenshot({ path: `${output}/pc-one-line-ready.png`, fullPage: true });
+  const lineTaskA = await shipOneLine(lineBatch.id, "A102");
+  assert.deepEqual((await api(`/receiving-records/${lineBatch.id}`)).shippedDetailIds, [11]);
+  assert.deepEqual((await api(`/receiving-records/${lineBatch.id}`)).shippedOrderIds, []);
+  await mobile.getByRole("button", { name: "完成", exact: true }).click();
+  await receiveBox("26251", "003", 7);
+  const laterBatch = await finishReceipt();
+  await pc.goto(`${webUrl}/receiving-records/${laterBatch.id}`);
+  const laterLine = pc.locator(".ant-table-row").filter({ hasText: "A103" });
+  await laterLine.getByText("未满", { exact: true }).waitFor();
+  assert.equal(await pc.locator(".ant-table-row").filter({ hasText: "A102" }).getByRole("checkbox").isDisabled(), true);
+  assert.equal(await pc.getByRole("button", { name: "取消收货", exact: true }).isEnabled(), true);
+  await laterLine.locator(".ant-table-row-expand-icon").click();
+  await pc.getByRole("button", { name: "标记补满", exact: true }).click();
+  const fillLater = pc.waitForResponse(r => r.url().endsWith("/boxes/fill") && r.request().method() === "PUT");
+  await pc.locator(".ant-modal-confirm").getByRole("button", { name: "标记补满", exact: true }).click();
+  assert.equal((await (await fillLater).json()).success, true);
+  await shipOneLine(laterBatch.id, "A103");
+  assert.deepEqual((await api(`/receiving-records/${laterBatch.id}`)).shippedDetailIds.sort(), [11, 12]);
+  const deleteLine = await pc.request.delete(`${webUrl}/api/shipping-note-tasks/${lineTaskA.id}`);
+  assert.equal((await deleteLine.json()).success, true);
+  await pc.goto(`${webUrl}/receiving-records/${lineBatch.id}`);
+  await pc.locator(".ant-table-row").filter({ hasText: "A102" }).getByText("已齐套", { exact: true }).waitFor();
+  assert.equal(await pc.getByRole("button", { name: "取消收货", exact: true }).isEnabled(), true);
+  await pc.getByRole("button", { name: "取消收货", exact: true }).click();
+  const cancelUnshipped = pc.waitForResponse(r => r.url().endsWith(`/receiving-records/${lineBatch.id}/cancel`));
+  await pc.locator(".ant-modal-confirm").getByRole("button", { name: "取消收货", exact: true }).click();
+  assert.equal((await (await cancelUnshipped).json()).data.cancelled, true);
+  assert.deepEqual((await api(`/receiving-records/${laterBatch.id}`)).shippedDetailIds, [12]);
+  await mobile.reload();
+  await hasText(mobile, "26251");
+  await hasText(mobile, "部分开单");
+  assert.deepEqual(errors, []);
+  console.log("PASS one full style ships while other styles are missing; later style receipt/fill/shipment, line-only preview, deletion and independent cancellation");
 
 } catch (error) {
   await mobile.screenshot({ path: `${output}/mobile-failure.png`, fullPage: true });

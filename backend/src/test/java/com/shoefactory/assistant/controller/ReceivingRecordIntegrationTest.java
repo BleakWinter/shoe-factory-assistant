@@ -44,6 +44,7 @@ class ReceivingRecordIntegrationTest {
     @BeforeEach
     void reset() {
         for (String table : List.of(
+            "receiving_record_shipping_line",
             "receiving_record_shipping_note",
             "receiving_record_box",
             "receiving_record",
@@ -94,8 +95,8 @@ class ReceivingRecordIntegrationTest {
         return Map.of(
             "receivingRecordId",
             record,
-            "receivingOrderIds",
-            List.of(1),
+            "receivingDetailIds",
+            detailIds,
             "requestId",
             request,
             "recipientName",
@@ -152,7 +153,7 @@ class ReceivingRecordIntegrationTest {
         )
             .get("id")
             .asLong();
-        postJson("/api/receiving-records/" + first + "/shipping-draft", Map.of("orderIds", List.of(1)), 400);
+        postJson("/api/receiving-records/" + first + "/shipping-draft", Map.of("detailIds", List.of(11L, 12L)), 400);
         mvc.perform(
             put("/api/receiving-records/" + first + "/boxes/fill")
                 .contentType("application/json")
@@ -163,7 +164,7 @@ class ReceivingRecordIntegrationTest {
         ).isEqualTo(30);
         var draft = postJson(
             "/api/receiving-records/" + first + "/shipping-draft",
-            Map.of("orderIds", List.of(1)),
+            Map.of("detailIds", List.of(11L, 12L)),
             200
         );
         assertThat(draft.get("details")).hasSize(2);
@@ -187,19 +188,19 @@ class ReceivingRecordIntegrationTest {
         assertThat(receiving.get(first).shippedOrderIds()).isEmpty();
         assertThat(receiving.get(second).shippedOrderIds()).isEmpty();
         assertThat(
-            db.queryForObject("SELECT COUNT(*) FROM receiving_record_shipping_note", Integer.class)
+            db.queryForObject("SELECT COUNT(*) FROM receiving_record_shipping_line", Integer.class)
         ).isZero();
-        postJson("/api/receiving-records/" + first + "/shipping-draft", Map.of("orderIds", List.of(1)), 200);
+        postJson("/api/receiving-records/" + first + "/shipping-draft", Map.of("detailIds", List.of(11L, 12L)), 200);
     }
 
     @Test
-    void serverRejectsPartialOrOutOfRecordShippingWithoutWritingATask() throws Exception {
+    void oneReadyLineCanShipAndOutOfRecordShippingIsRejected() throws Exception {
         long record = fullReceipt();
-        postJson("/api/shipping-note-tasks", shipment(record, "partial-shipping-01", List.of(11L)), 400);
+        postJson("/api/shipping-note-tasks", shipment(record, "partial-shipping-01", List.of(11L)), 200);
         var wrong = new HashMap<>(shipment(record, "wrong-order-001", List.of(21L)));
         wrong.put("receivingOrderIds", List.of(2));
         postJson("/api/shipping-note-tasks", wrong, 400);
-        assertThat(db.queryForObject("SELECT COUNT(*) FROM shipping_note_task", Integer.class)).isZero();
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM shipping_note_task", Integer.class)).isEqualTo(1);
     }
 
     @Test
@@ -212,7 +213,7 @@ class ReceivingRecordIntegrationTest {
         );
         var draft = postJson(
             "/api/receiving-records/" + record + "/shipping-draft",
-            Map.of("orderIds", List.of(1)),
+            Map.of("detailIds", List.of(11L, 12L)),
             200
         );
         assertThat(draft.get("orders")).hasSize(1);
@@ -225,7 +226,7 @@ class ReceivingRecordIntegrationTest {
     void changedPackingCannotBeShippedUsingStaleReceiptQuantities() throws Exception {
         long record = fullReceipt();
         db.update("UPDATE order_packing_detail SET total_pairs=24 WHERE id=111");
-        postJson("/api/receiving-records/" + record + "/shipping-draft", Map.of("orderIds", List.of(1)), 400);
+        postJson("/api/receiving-records/" + record + "/shipping-draft", Map.of("detailIds", List.of(11L, 12L)), 400);
     }
 
     @Test
@@ -235,7 +236,7 @@ class ReceivingRecordIntegrationTest {
         assertThat(
             db.queryForObject("SELECT COUNT(*) FROM order_record_detail WHERE id=11", Integer.class)
         ).isEqualTo(1);
-        postJson("/api/receiving-records/" + record + "/shipping-draft", Map.of("orderIds", List.of(1)), 200);
+        postJson("/api/receiving-records/" + record + "/shipping-draft", Map.of("detailIds", List.of(11L, 12L)), 200);
     }
 
     @Test
@@ -301,8 +302,8 @@ class ReceivingRecordIntegrationTest {
                 1
             );
             assertThat(
-                db.queryForObject("SELECT COUNT(*) FROM receiving_record_shipping_note", Integer.class)
-            ).isEqualTo(1);
+                db.queryForObject("SELECT COUNT(*) FROM receiving_record_shipping_line", Integer.class)
+            ).isEqualTo(2);
         } finally {
             pool.shutdownNow();
         }
@@ -417,7 +418,7 @@ class ReceivingRecordIntegrationTest {
         postJson("/api/receiving-records", body, 400);
         postJson(
             "/api/receiving-records/" + first + "/shipping-draft",
-            Map.of("orderIds", List.of(1)),
+            Map.of("detailIds", List.of(11L, 12L)),
             400
         );
         mvc.perform(
@@ -556,6 +557,215 @@ class ReceivingRecordIntegrationTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+
+    @Test
+    void linesShipIndependentlyAndUnshippedLinesCanStillReceiveFillAndCancel() throws Exception {
+        long first = postJson(
+            "/api/receiving-records",
+            receipt("line-first-001", List.of(box(1, "001", 10, ""), box(1, "002", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        var draft = postJson(
+            "/api/receiving-records/" + first + "/shipping-draft",
+            Map.of("detailIds", List.of(11)),
+            200
+        );
+        assertThat(draft.path("details")).hasSize(1);
+        assertThat(draft.path("packingDetails")).hasSize(1);
+        assertThat(draft.path("details").get(0).path("id").asLong()).isEqualTo(11);
+        postJson(
+            "/api/receiving-records/" + first + "/shipping-draft",
+            Map.of("detailIds", List.of(12)),
+            400
+        );
+        long taskA = postJson(
+            "/api/shipping-note-tasks",
+            shipment(first, "line-shipment-a", List.of(11L)),
+            200
+        )
+            .path("id")
+            .asLong();
+        assertThat(receiving.get(first).shippedOrderIds()).isEmpty();
+        assertThat(receiving.get(first).shippedDetailIds()).containsExactly(11L);
+        postJson(
+            "/api/shipping-note-tasks",
+            shipment(first, "line-duplicate-a", List.of(11L)),
+            400
+        );
+        long second = postJson(
+            "/api/receiving-records",
+            receipt("line-second-001", List.of(box(1, "003", 7, "缺码"))),
+            200
+        )
+            .path("id")
+            .asLong();
+        assertThat(receiving.get(second).cancellable()).isTrue();
+        mvc.perform(
+            put("/api/receiving-records/" + second + "/boxes/fill")
+                .contentType("application/json")
+                .content("{\"orderId\":1,\"cartonNo\":\"003\"}")
+        ).andExpect(status().isOk());
+        postJson(
+            "/api/shipping-note-tasks",
+            shipment(second, "line-shipment-b", List.of(12L)),
+            200
+        );
+        assertThat(receiving.get(first).shippedOrderIds()).containsExactly(1L);
+        assertThat(
+            db.queryForObject("SELECT COUNT(*) FROM receiving_record_shipping_line", Integer.class)
+        ).isEqualTo(2);
+        mvc.perform(delete("/api/shipping-note-tasks/" + taskA)).andExpect(status().isOk());
+        assertThat(receiving.get(first).shippedDetailIds()).containsExactly(12L);
+        assertThat(receiving.get(first).cancellable()).isTrue();
+        postJson("/api/receiving-records/" + first + "/cancel", Map.of(), 200);
+        assertThat(receiving.get(second).cancelled()).isFalse();
+        assertThat(receiving.get(second).shippedDetailIds()).containsExactly(12L);
+    }
+
+    @Test
+    void aPackingSubsetCannotMakeAnIncompleteOrderLineEligible() throws Exception {
+        db.update(
+            "UPDATE order_packing_detail SET carton_end='001',carton_count=1,total_pairs=10 WHERE id=111"
+        );
+        long record = postJson(
+            "/api/receiving-records",
+            receipt("incomplete-line-1", List.of(box(1, "001", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        assertThat(receiving.get(record).orders().get(0).lines().get(0).readyToShip()).isFalse();
+        postJson(
+            "/api/receiving-records/" + record + "/shipping-draft",
+            Map.of("detailIds", List.of(11)),
+            400
+        );
+        postJson(
+            "/api/shipping-note-tasks",
+            shipment(record, "incomplete-line-ship", List.of(11L)),
+            400
+        );
+    }
+
+    @Test
+    void sameStyleNumberOnTwoDetailRowsDoesNotMergeTheirEligibility() throws Exception {
+        db.update("UPDATE order_record_detail SET development_no='A102' WHERE id=12");
+        db.update("UPDATE order_packing_detail SET company_style_no='A102' WHERE id=112");
+        long record = postJson(
+            "/api/receiving-records",
+            receipt("same-style-lines", List.of(box(1, "001", 10, ""), box(1, "002", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        var draft = postJson(
+            "/api/receiving-records/" + record + "/shipping-draft",
+            Map.of("detailIds", List.of(11)),
+            200
+        );
+        assertThat(draft.path("details")).hasSize(1);
+        postJson(
+            "/api/receiving-records/" + record + "/shipping-draft",
+            Map.of("detailIds", List.of(12)),
+            400
+        );
+        postJson(
+            "/api/receiving-records/" + record + "/shipping-draft",
+            Map.of("detailIds", List.of(11, 11)),
+            400
+        );
+        postJson(
+            "/api/receiving-records/" + record + "/shipping-draft",
+            Map.of("detailIds", List.of(21)),
+            400
+        );
+    }
+
+    @Test
+    void legacyWholeOrderLinksRemainReadableAndDeletable() throws Exception {
+        long record = fullReceipt();
+        long task = postJson(
+            "/api/shipping-note-tasks",
+            shipment(record, "legacy-line-ship", List.of(11L, 12L)),
+            200
+        )
+            .path("id")
+            .asLong();
+        db.update("DELETE FROM receiving_record_shipping_line WHERE shipping_note_task_id=?", task);
+        db.update(
+            "INSERT INTO receiving_record_shipping_note(record_id,order_id,shipping_note_task_id) VALUES(?,?,?)",
+            record,
+            1,
+            task
+        );
+        assertThat(receiving.recordForTask(task)).isEqualTo(record);
+        assertThat(shipping.getShippingNoteTask(task).getReceivingRecordId()).isEqualTo(record);
+        postJson(
+            "/api/shipping-note-tasks",
+            shipment(record, "legacy-line-duplicate", List.of(11L)),
+            400
+        );
+        mvc.perform(delete("/api/shipping-note-tasks/" + task)).andExpect(status().isOk());
+        postJson(
+            "/api/receiving-records/" + record + "/shipping-draft",
+            Map.of("detailIds", List.of(11)),
+            200
+        );
+    }
+
+    @Test
+    void differentLinesOfTheSameOrderCanBothShipConcurrently() throws Exception {
+        long record = fullReceipt();
+        var pool = Executors.newFixedThreadPool(2);
+        var start = new CountDownLatch(1);
+        try {
+            var futures = new ArrayList<Future<Long>>();
+            for (long detail : List.of(11L, 12L))
+                futures.add(
+                    pool.submit(() -> {
+                        start.await();
+                        var request = json.convertValue(
+                            shipment(record, "concurrent-line-" + detail, List.of(detail)),
+                            com.shoefactory.assistant.dto.ShippingNoteCreateRequest.class
+                        );
+                        return shipping.createShippingNoteTask(request).getId();
+                    })
+                );
+            start.countDown();
+            assertThat(futures.get(0).get(20, TimeUnit.SECONDS)).isNotEqualTo(
+                futures.get(1).get(20, TimeUnit.SECONDS)
+            );
+            assertThat(receiving.get(record).shippedDetailIds()).containsExactlyInAnyOrder(
+                11L,
+                12L
+            );
+            assertThat(
+                db.queryForObject("SELECT COUNT(*) FROM shipping_note_task", Integer.class)
+            ).isEqualTo(2);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void olderWholeOrderDraftRequestsRemainCompatibleDuringFrontendUpgrade() throws Exception {
+        long record = fullReceipt();
+        var draft = postJson(
+            "/api/receiving-records/" + record + "/shipping-draft",
+            Map.of("orderIds", List.of(1)),
+            200
+        );
+        assertThat(draft.path("details")).hasSize(2);
+        postJson(
+            "/api/receiving-records/" + record + "/shipping-draft",
+            Map.of("orderIds", List.of(1, 2)),
+            400
+        );
+        postJson("/api/receiving-records/" + record + "/shipping-draft", Map.of(), 400);
     }
 
     @Test

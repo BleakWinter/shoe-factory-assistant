@@ -15,11 +15,11 @@ import type {
   ReceivingRecord,
   ReceivingRecordBox,
   ReceivingRecordOrder,
+  ReceivingRecordLine,
 } from "../types/receiving";
 import {
   getLineStats,
-  getOrderStats,
-  getOrderStatus,
+  getLineStatus,
   getRecordStats,
   getRecordStatus,
   orderStatusColor,
@@ -29,6 +29,7 @@ import { formatDateTime, formatEmpty } from "../utils/format";
 
 interface OrderRow {
   order: ReceivingRecordOrder;
+  line: ReceivingRecordLine;
   status: ReceivingOrderStatus;
   totalBoxes: number;
   receivedBoxes: number;
@@ -43,7 +44,7 @@ export default function ReceivingRecordDetailPage() {
   const { message, modal } = App.useApp();
   const [record, setRecord] = useState<ReceivingRecord | null>(null);
   const [loading, setLoading] = useState(false);
-  const [selectedOrderIds, setSelectedOrderIds] = useState<number[]>([]);
+  const [selectedDetailIds, setSelectedDetailIds] = useState<number[]>([]);
 
   const loadRecord = useCallback(async () => {
     if (!recordId) {
@@ -73,43 +74,44 @@ export default function ReceivingRecordDetailPage() {
     if (!record) {
       return [];
     }
-    return record.orders.map((order) => ({
-      order,
-      status: getOrderStatus(order, record.shippedOrderIds, record.cancelled),
-      ...getOrderStats(order),
-    }));
+    return record.orders.flatMap((order) =>
+      order.lines.map((line) => ({
+        order,
+        line,
+        status: getLineStatus(line, record, order.orderId),
+        ...getLineStats(line),
+      })),
+    );
   }, [record]);
 
-  const readyOrderIds = useMemo(
-    () => orderRows.filter((row) => row.status === "已齐套").map((row) => row.order.orderId),
+  const readyDetailIds = useMemo(
+    () =>
+      orderRows
+        .filter((row) => row.status === "已齐套")
+        .map((row) => row.line.orderDetailId!)
+        .filter(Boolean),
     [orderRows],
   );
 
   useEffect(() => {
     if (!record) {
-      setSelectedOrderIds([]);
+      setSelectedDetailIds([]);
       return;
     }
-    const selectable = new Set(
-      record.orders
-        .filter(
-          (order) => getOrderStatus(order, record.shippedOrderIds, record.cancelled) === "已齐套",
-        )
-        .map((order) => order.orderId),
-    );
-    setSelectedOrderIds((current) => current.filter((orderId) => selectable.has(orderId)));
-  }, [record]);
+    const selectable = new Set(readyDetailIds);
+    setSelectedDetailIds((current) => current.filter((id) => selectable.has(id)));
+  }, [record, readyDetailIds]);
 
   const recordStats = record ? getRecordStats(record) : null;
   const recordStatus = record ? getRecordStatus(record) : "待开单";
 
   const markFull = useCallback(
-    (order: ReceivingRecordOrder, lineId: string, box: ReceivingRecordBox) => {
+    (order: ReceivingRecordOrder, line: ReceivingRecordLine, box: ReceivingRecordBox) => {
       if (!record || record.cancelled) {
         return;
       }
-      if (record.shippedOrderIds.includes(order.orderId)) {
-        message.warning("该订单已开出货单，不能再补满");
+      if (getLineStatus(line, record, order.orderId) === "已开单") {
+        message.warning("该款已开出货单，不能再补满");
         return;
       }
       modal.confirm({
@@ -119,7 +121,7 @@ export default function ReceivingRecordDetailPage() {
         cancelText: "取消",
         onOk: async () => {
           try {
-            await markReceivingRecordBoxFull(record.id, order.orderId, lineId, box.cartonNo);
+            await markReceivingRecordBoxFull(record.id, order.orderId, line.id, box.cartonNo);
             message.success(`箱 ${box.cartonNo} 已标记补满`);
             await loadRecord();
           } catch (error) {
@@ -147,10 +149,10 @@ export default function ReceivingRecordDetailPage() {
         render: (value?: string) => formatEmpty(value),
       },
       {
-        title: "款数",
-        width: 80,
-        align: "right",
-        render: (_, row) => row.order.lines.length,
+        title: "款号 / 明细行",
+        dataIndex: ["line", "developmentNo"],
+        width: 180,
+        render: (value?: string) => formatEmpty(value),
       },
       {
         title: "应收 / 实收箱",
@@ -185,24 +187,26 @@ export default function ReceivingRecordDetailPage() {
   );
 
   const rowSelection: TableRowSelection<OrderRow> = {
-    selectedRowKeys: selectedOrderIds,
-    onChange: (keys: Key[]) => setSelectedOrderIds(keys.map(Number)),
+    selectedRowKeys: selectedDetailIds,
+    onChange: (keys: Key[]) => setSelectedDetailIds(keys.map(Number)),
     getCheckboxProps: (row) => ({
-      disabled: row.status !== "已齐套",
+      disabled: row.status !== "已齐套" || !row.line.orderDetailId,
     }),
   };
 
   const openShippingNote = () => {
-    if (!record || record.cancelled || selectedOrderIds.length === 0) {
+    if (!record || record.cancelled || selectedDetailIds.length === 0) {
       return;
     }
-    const selectedRows = orderRows.filter((row) => selectedOrderIds.includes(row.order.orderId));
+    const selectedRows = orderRows.filter((row) =>
+      selectedDetailIds.includes(row.line.orderDetailId ?? 0),
+    );
     if (selectedRows.some((row) => row.status !== "已齐套")) {
-      message.warning("只有已齐套的订单可以开出货单");
+      message.warning("只有已齐套的款明细行可以开出货单");
       return;
     }
     navigate(
-      `/tasks/shipping-note?receivingRecordId=${record.id}&orderIds=${selectedOrderIds.join(",")}`,
+      `/tasks/shipping-note?receivingRecordId=${record.id}&detailIds=${selectedDetailIds.join(",")}`,
     );
   };
 
@@ -219,7 +223,7 @@ export default function ReceivingRecordDetailPage() {
         try {
           const cancelled = await cancelReceivingRecord(record.id);
           setRecord(cancelled);
-          setSelectedOrderIds([]);
+          setSelectedDetailIds([]);
           message.success("收货已取消，可重新收货");
         } catch (error) {
           message.error(error instanceof Error ? error.message : "取消失败，请重试");
@@ -305,8 +309,8 @@ export default function ReceivingRecordDetailPage() {
           </div>
           <div className="statistics-metric">
             <Statistic
-              title="开单进度"
-              value={`${recordStats.shippedOrderCount} / ${recordStats.orderCount}`}
+              title="已开款 / 总款"
+              value={`${recordStats.shippedLineCount} / ${recordStats.lineCount}`}
             />
           </div>
         </div>
@@ -315,25 +319,25 @@ export default function ReceivingRecordDetailPage() {
       <div className="page-panel receiving-record-orders">
         <div className="receiving-table-heading">
           <div>
-            <Typography.Title level={4}>订单</Typography.Title>
+            <Typography.Title level={4}>款明细</Typography.Title>
             <Typography.Text type="secondary">
               {record.cancelled
                 ? "记录已取消，以下为取消前的收货内容，不计入当前收货数量。"
-                : "只有已齐套的订单可以开单；未满箱先标记补满，缺箱订单等下次收货。"}
+                : "每个款明细行收齐且满箱即可独立开单；同订单其他款可以继续等货。"}
             </Typography.Text>
           </div>
           <Space wrap>
             <Button
               size="small"
-              disabled={readyOrderIds.length === 0}
-              onClick={() => setSelectedOrderIds(readyOrderIds)}
+              disabled={readyDetailIds.length === 0}
+              onClick={() => setSelectedDetailIds(readyDetailIds)}
             >
               全选可出
             </Button>
             <Button
               size="small"
-              disabled={selectedOrderIds.length === 0}
-              onClick={() => setSelectedOrderIds([])}
+              disabled={selectedDetailIds.length === 0}
+              onClick={() => setSelectedDetailIds([])}
             >
               清空选择
             </Button>
@@ -341,7 +345,7 @@ export default function ReceivingRecordDetailPage() {
         </div>
 
         <Table
-          rowKey={(row) => row.order.orderId}
+          rowKey={(row) => row.line.orderDetailId ?? row.line.id}
           loading={loading}
           columns={columns}
           dataSource={orderRows}
@@ -351,34 +355,34 @@ export default function ReceivingRecordDetailPage() {
           expandable={{
             expandedRowRender: (row) => (
               <OrderBoxDetail
-                order={row.order}
+                order={{ ...row.order, lines: [row.line] }}
                 onMarkFull={
                   row.status === "已开单" || row.status === "已取消"
                     ? undefined
-                    : (lineId, box) => markFull(row.order, lineId, box)
+                    : (_lineId, box) => markFull(row.order, row.line, box)
                 }
               />
             ),
-            rowExpandable: (row) => row.order.lines.length > 0,
+            rowExpandable: (row) => row.line.boxes.length > 0,
           }}
         />
       </div>
 
       <div className="receiving-action-bar">
         <span>
-          已选 <strong>{selectedOrderIds.length}</strong> 单
+          已选 <strong>{selectedDetailIds.length}</strong> 款
         </span>
         <Space>
           <Button
-            disabled={readyOrderIds.length === 0}
-            onClick={() => setSelectedOrderIds(readyOrderIds)}
+            disabled={readyDetailIds.length === 0}
+            onClick={() => setSelectedDetailIds(readyDetailIds)}
           >
             全选可出
           </Button>
           <Button
             type="primary"
             icon={<FileAddOutlined />}
-            disabled={selectedOrderIds.length === 0}
+            disabled={selectedDetailIds.length === 0}
             onClick={openShippingNote}
           >
             开出货单

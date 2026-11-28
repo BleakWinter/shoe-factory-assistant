@@ -263,3 +263,9 @@ CREATE UNIQUE INDEX uk_receipt_box ON receiving_record_box(record_id,order_id,ca
 CREATE UNIQUE INDEX uk_receipt_shipped ON receiving_record_shipping_note(order_id);
 
 CREATE UNIQUE INDEX uk_ship_request ON shipping_note_task(request_id);
+CREATE TABLE IF NOT EXISTS receiving_record_shipping_line (
+ id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ record_id bigint NOT NULL, order_id bigint NOT NULL, order_detail_id bigint NOT NULL,
+ shipping_note_task_id bigint NOT NULL, created_at datetime DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(order_detail_id)
+);

@@ -11,6 +11,7 @@ export interface ReceivingShippingDraft {
   recordId: number;
   recordNo: string;
   orderIds: number[];
+  detailIds: number[];
   orders: OrderRecord[];
   details: OrderRecordDetail[];
   packingDetails: OrderPackingDetail[];
@@ -37,10 +38,10 @@ export async function markReceivingRecordBoxFull(
   });
   return data;
 }
-export async function fetchReceivingShippingDraft(recordId: number, orderIds: number[]) {
+export async function fetchReceivingShippingDraft(recordId: number, detailIds: number[]) {
   const { data } = await request.post<ReceivingShippingDraft>(
     `/receiving-records/${recordId}/shipping-draft`,
-    { orderIds },
+    { detailIds },
   );
   return data;
 }

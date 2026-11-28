@@ -389,6 +389,7 @@ export type ShippingNoteRecord = ShippingNoteTask;
 export interface ShippingNoteCreatePayload {
   receivingRecordId?: number;
   receivingOrderIds?: number[];
+  receivingDetailIds?: number[];
   requestId?: string;
   recipientName?: string;
   shippingDate?: string;

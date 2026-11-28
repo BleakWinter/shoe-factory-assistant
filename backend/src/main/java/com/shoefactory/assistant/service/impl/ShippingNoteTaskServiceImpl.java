@@ -95,7 +95,12 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
         if(receivingRecordId!=null) {
             if(request.getRequestId()==null || !request.getRequestId().matches("[A-Za-z0-9_-]{8,60}"))
                 throw new BusinessException("收货开单需要有效的请求号");
-            if(request.getReceivingOrderIds()==null) throw new BusinessException("缺少收货订单选择");
+            var selectedIds = selectedOrderDetails.stream().map(OrderRecordDetail::getId).collect(Collectors.toSet());
+            var requestedIds = request.getReceivingDetailIds();
+            if (requestedIds != null && (requestedIds.size() != selectedIds.size() || !selectedIds.equals(new java.util.HashSet<>(requestedIds))))
+                throw new BusinessException("所选款明细与出货单内容不一致");
+            if (request.getReceivingOrderIds() != null && !new java.util.HashSet<>(request.getReceivingOrderIds()).equals(new java.util.HashSet<>(orderIds)))
+                throw new BusinessException("所选订单与出货明细不一致");
             Long replay=receiving.taskForRequest("RC-"+request.getRequestId());
             if(replay!=null) {
                 var saved=getShippingNoteTask(replay);
@@ -105,7 +110,7 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
                     throw new BusinessException("开单请求号已用于不同内容");
                 return saved;
             }
-            receiving.validateShipping(receivingRecordId,request.getReceivingOrderIds(),selectedOrderDetails);
+            receiving.validateShipping(receivingRecordId,selectedOrderDetails);
         } else receiving.checkManualShipping(selectedOrderDetails);
         Map<Long, OrderRecord> orderMap = loadOrdersByOrderDetails(selectedOrderDetails);
         Long customerId = resolveCustomerId(orderMap);
@@ -131,7 +136,7 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
             shippingNoteTaskItemMapper.insert(item);
         }
 
-        if(receivingRecordId!=null) receiving.link(receivingRecordId,orderIds,task.getId());
+        if(receivingRecordId!=null) receiving.link(receivingRecordId,selectedOrderDetails,task.getId());
         return getShippingNoteTask(task.getId());
     }
 
@@ -250,7 +255,7 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
                     var existing=shippingNoteTaskItemMapper.selectList(new LambdaQueryWrapper<ShippingNoteTaskItem>().eq(ShippingNoteTaskItem::getTaskId,id))
                             .stream().map(ShippingNoteTaskItem::getSourceDetailId).collect(Collectors.toSet());
                     if(!existing.equals(selectedOrderDetails.stream().map(OrderRecordDetail::getId).collect(Collectors.toSet())))
-                        throw new BusinessException("收货开出的出货单不可拆改订单明细；请删除后从收货记录重新开单");
+                        throw new BusinessException("收货开出的出货单不可更换款明细；请删除后重新勾选开单");
                 } else receiving.checkManualShipping(selectedOrderDetails);
             }
             Map<Long, OrderRecord> orderMap = loadOrdersByOrderDetails(selectedOrderDetails);

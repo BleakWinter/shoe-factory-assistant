@@ -17,6 +17,7 @@ export interface Box {
 }
 
 export interface Line {
+  shipped?: boolean;
   id: string;
   dev: string;
   pairs: number;
@@ -49,6 +50,8 @@ export interface ReceiveSheetState {
 }
 
 export interface RecordLine {
+  shipped?: boolean;
+  complete?: boolean;
   dev: string;
   total: number;
   rec: number;
@@ -76,6 +79,7 @@ export interface ReceivingRecord {
   status: "待开单" | "部分开单" | "已完成" | "已取消";
   cancellable?: boolean;
   shippedOrderIds?: number[];
+  shippedDetailIds?: number[];
   time: string;
   boxCount: number;
   pairs: number;

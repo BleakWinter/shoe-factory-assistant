@@ -194,13 +194,60 @@ public class ReceivingRecordService {
         return r != null && r.packingId() == e.packing().getId() && r.expected() == e.pairs();
     }
 
-    private boolean hasShipping(long id) {
+
+    private boolean lineReady(
+        OrderRecordDetail detail,
+        Map<String, Expected> expected,
+        Map<String, Received> received
+    ) {
+        var boxes = expected
+            .entrySet()
+            .stream()
+            .filter(e -> e.getValue().detail().getId().equals(detail.getId()))
+            .toList();
+        if (boxes.isEmpty()) return false;
+        if (
+            number(detail.getCartonCount()) > 0 && boxes.size() != detail.getCartonCount()
+        ) return false;
+        int pairs = LedgerDataService.quantity(detail);
+        if (
+            pairs > 0 &&
+            boxes
+                .stream()
+                .mapToInt(e -> e.getValue().pairs())
+                .sum() != pairs
+        ) return false;
+        return boxes.stream().allMatch(e -> {
+            var stock = received.get(e.getKey());
+            return matches(e.getValue(), stock) && stock.actual() == e.getValue().pairs();
+        });
+    }
+
+    private boolean detailHasShipping(long detailId) {
         return (
             db.queryForObject(
-                "SELECT COUNT(*) FROM shipping_note_task_item WHERE order_id=?",
+                "SELECT COUNT(*) FROM shipping_note_task_item WHERE source_detail_id=?",
                 Long.class,
-                id
+                detailId
             ) > 0
+        );
+    }
+
+    private boolean batchHasShipping(long recordId) {
+        return (
+            db.queryForObject(
+                "SELECT COUNT(*) FROM receiving_record_box b JOIN shipping_note_task_item i ON i.order_id=b.order_id AND (i.source_detail_id=b.order_detail_id OR b.order_detail_id IS NULL) WHERE b.record_id=? AND b.received=1",
+                Long.class,
+                recordId
+            ) > 0
+        );
+    }
+
+    private List<Long> shippedDetails(long orderId) {
+        return db.queryForList(
+            "SELECT DISTINCT source_detail_id FROM shipping_note_task_item WHERE order_id=? AND source_detail_id IS NOT NULL",
+            Long.class,
+            orderId
         );
     }
 
@@ -267,7 +314,6 @@ public class ReceivingRecordService {
             if (!Integer.valueOf(1).equals(order(id).getSourceType())) throw new BusinessException(
                 "当前收货仅支持 Excel 订单"
             );
-            if (hasShipping(id)) throw new BusinessException("订单已有出货明细，不能再收货");
             var expected = expected(id);
             var old = received(id);
             all.put(id, expected);
@@ -275,6 +321,7 @@ public class ReceivingRecordService {
                 var e = expected.get(entry.getKey());
                 var b = entry.getValue();
                 if (e == null) throw new BusinessException("订单中不存在箱号：" + b.cartonNo());
+                if (detailHasShipping(e.detail().getId())) throw new BusinessException("这个款已开出货单，不能再收货");
                 if (old.containsKey(entry.getKey())) throw new BusinessException(
                     "箱 " + e.no() + " 已收货，请刷新后重试"
                 );
@@ -353,11 +400,13 @@ public class ReceivingRecordService {
         var head = rows.get(0);
         if ("CANCELLED".equals(head.get("status"))) return cancelledRecord(id, head);
         var result = new ArrayList<Order>();
-        boolean cancellable = true;
+        boolean cancellable = !batchHasShipping(id);
         var shipped = new ArrayList<Long>();
+        var shippedDetailIds = new ArrayList<Long>();
         for (long orderId : recordOrders(id)) {
             var order = order(orderId);
             var stock = received(orderId);
+            var detailShipments = shippedDetails(orderId);
             var lines = new LinkedHashMap<Long, List<Box>>();
             var models = expected(orderId);
             for (var entry : models.entrySet()) {
@@ -393,13 +442,14 @@ public class ReceivingRecordService {
                         d.getDevelopmentNo(),
                         d.getId(),
                         null,
-                        lines.getOrDefault(d.getId(), List.of())
+                        lines.getOrDefault(d.getId(), List.of()),
+                        !detailShipments.contains(d.getId()) && lineReady(d, models, stock)
                     )
                 )
                 .toList();
             result.add(new Order(orderId, order.getOrderNo(), order.getCustomerName(), view));
             if (shipped(orderId)) shipped.add(orderId);
-            if (hasShipping(orderId)) cancellable = false;
+            shippedDetailIds.addAll(detailShipments);
         }
         return new Record(
             id,
@@ -411,6 +461,7 @@ public class ReceivingRecordService {
             ((Number) head.get("received_pairs")).intValue(),
             ((Number) head.get("short_box_count")).intValue(),
             shipped,
+            shippedDetailIds,
             result,
             false,
             cancellable
@@ -466,7 +517,8 @@ public class ReceivingRecordService {
                                 developmentNos.get(e.getKey()),
                                 e.getKey() > 0 ? e.getKey() : null,
                                 null,
-                                e.getValue()
+                                e.getValue(),
+                                false
                             )
                         )
                         .toList()
@@ -482,6 +534,7 @@ public class ReceivingRecordService {
             ((Number) head.get("received_box_count")).intValue(),
             ((Number) head.get("received_pairs")).intValue(),
             ((Number) head.get("short_box_count")).intValue(),
+            List.of(),
             List.of(),
             result,
             true,
@@ -513,10 +566,9 @@ public class ReceivingRecordService {
         );
         if (rows.isEmpty()) throw new BusinessException("收货记录不存在：" + recordId);
         if ("CANCELLED".equals(rows.get(0))) return get(recordId);
-        for (long id : ids)
-            if (hasShipping(id)) throw new BusinessException(
-                "这条记录涉及已开出货单的订单，请先在 PC 处理对应出货单，再取消收货"
-            );
+        if (batchHasShipping(recordId)) throw new BusinessException(
+            "这条记录中已有款开出货单，请先在 PC 处理对应出货单，再取消收货"
+        );
         db.update("UPDATE receiving_record SET status='CANCELLED' WHERE id=?", recordId);
         return get(recordId);
     }
@@ -582,11 +634,20 @@ public class ReceivingRecordService {
         return page(records, page, size);
     }
 
+
     private static String status(Record r) {
         if (r.cancelled()) return "已取消";
-        return !r.orders().isEmpty() && r.shippedOrderIds().size() == r.orders().size()
+        var detailIds = r
+            .orders()
+            .stream()
+            .flatMap(o -> o.lines().stream())
+            .map(Line::orderDetailId)
+            .filter(Objects::nonNull)
+            .toList();
+        long shipped = detailIds.stream().filter(r.shippedDetailIds()::contains).count();
+        return !detailIds.isEmpty() && shipped == detailIds.size()
             ? "已完成"
-            : r.shippedOrderIds().isEmpty()
+            : shipped == 0
               ? "待开单"
               : "部分开单";
     }
@@ -610,8 +671,8 @@ public class ReceivingRecordService {
         if (!recordOrders(recordId).contains(request.orderId())) throw new BusinessException(
             "订单不属于该收货记录"
         );
-        if (hasShipping(request.orderId())) throw new BusinessException("订单已开出货单，不能再补满");
         var e = expected(request.orderId()).get(key(request.cartonNo()));
+        if (e != null && detailHasShipping(e.detail().getId())) throw new BusinessException("这个款已开出货单，不能再补满");
         var r = received(request.orderId()).get(key(request.cartonNo()));
         if (e == null || !matches(e, r)) throw new BusinessException(
             "只能补满已收货的箱子，请先处理缺箱或装箱数据变化"
@@ -629,113 +690,145 @@ public class ReceivingRecordService {
         return get(recordId);
     }
 
-    @Transactional(readOnly = true)
-    public Draft draft(long recordId, List<Long> orderIds) {
-        validateShipping(recordId, orderIds, null);
-        var ds = orderIds
+
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
+    public Draft legacyDraft(long recordId, List<Long> orderIds) {
+        if (
+            orderIds == null ||
+            orderIds.isEmpty() ||
+            orderIds.size() > 100 ||
+            orderIds.stream().anyMatch(id -> id == null || id <= 0) ||
+            new HashSet<>(orderIds).size() != orderIds.size()
+        ) throw new BusinessException("请选择有效的订单");
+        if (
+            !new HashSet<>(recordOrders(recordId)).containsAll(orderIds)
+        ) throw new BusinessException("请选择该收货记录中的订单");
+        return draft(
+            recordId,
+            orderIds
+                .stream()
+                .flatMap(id -> orderDetails(id).stream())
+                .map(OrderRecordDetail::getId)
+                .toList()
+        );
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
+    public Draft draft(long recordId, List<Long> detailIds) {
+        var selected = selectedDetails(detailIds);
+        validateShipping(recordId, selected);
+        var orderIds = selected.stream().map(OrderRecordDetail::getOrderId).distinct().toList();
+        var packingDetails = orderIds
             .stream()
-            .distinct()
-            .flatMap(id -> orderDetails(id).stream())
+            .flatMap(id -> orderPacking(id).stream())
+            .filter(p ->
+                selected
+                    .stream()
+                    .anyMatch(d -> PackingDetailMatchUtil.isMatchingPackingDetail(d, p))
+            )
             .toList();
         return new Draft(
             recordId,
             get(recordId).recordNo(),
             orderIds,
+            detailIds,
             orderIds
                 .stream()
-                .distinct()
                 .map(id -> OrderRecordResponse.from(order(id)))
                 .toList(),
-            ds
+            selected
                 .stream()
                 .map(d -> OrderRecordDetailResponse.from(d, List.of()))
                 .toList(),
-            orderIds
-                .stream()
-                .distinct()
-                .flatMap(id -> orderPacking(id).stream())
-                .map(OrderPackingDetailResponse::from)
-                .toList()
+            packingDetails.stream().map(OrderPackingDetailResponse::from).toList()
         );
     }
 
-    /** Called after acquiring the same order locks used by receiving and manual shipping. */
-    public void validateShipping(long recordId, List<Long> orderIds, List<OrderRecordDetail> selected) {
+    private List<OrderRecordDetail> selectedDetails(List<Long> detailIds) {
+        if (
+            detailIds == null ||
+            detailIds.isEmpty() ||
+            detailIds.size() > 100 ||
+            detailIds.stream().anyMatch(id -> id == null || id <= 0) ||
+            new HashSet<>(detailIds).size() != detailIds.size()
+        ) throw new BusinessException("请选择有效的款明细行");
+        var selected = detailIds.stream().map(details::selectById).toList();
+        if (selected.stream().anyMatch(Objects::isNull)) throw new BusinessException(
+            "所选款明细不存在"
+        );
+        return selected;
+    }
+
+    /** Caller holds all selected order locks before creating a shipment. */
+    public void validateShipping(long recordId, List<OrderRecordDetail> selected) {
         requireActive(recordId);
         if (
-            orderIds == null || orderIds.stream().anyMatch(id -> id == null || id <= 0)
-        ) throw new BusinessException("收货订单选择不合法");
-        var ids = new HashSet<>(orderIds);
-        if (
-            ids.isEmpty() ||
-            ids.size() != orderIds.size() ||
-            !new HashSet<>(recordOrders(recordId)).containsAll(ids)
-        ) throw new BusinessException("请选择该收货记录中的订单");
-        get(recordId);
-        Set<Long> customerIds = new HashSet<>();
-        var expectedDetails = new HashSet<Long>();
-        for (long id : new TreeSet<>(ids)) {
-            customerIds.add(order(id).getCustomerId());
-            if (hasShipping(id)) throw new BusinessException(
-                "订单已有出货单，请刷新收货记录；部分开单请走手工流程"
+            selected == null ||
+            selected.isEmpty() ||
+            selected.size() > 100 ||
+            selected.stream().map(OrderRecordDetail::getId).distinct().count() != selected.size()
+        ) throw new BusinessException("请选择有效的款明细行");
+        var allowedOrders = new HashSet<>(recordOrders(recordId));
+        var customers = new HashSet<Long>();
+        var grouped = selected
+            .stream()
+            .collect(Collectors.groupingBy(OrderRecordDetail::getOrderId));
+        for (long orderId : new TreeSet<>(grouped.keySet())) {
+            if (!allowedOrders.contains(orderId)) throw new BusinessException(
+                "请选择该收货记录中的款明细行"
             );
-            var es = expected(id);
-            var rs = received(id);
-            var ds = orderDetails(id);
-            if (
-                es.isEmpty() ||
-                ds.isEmpty() ||
-                ds.stream().anyMatch(d ->
-                    es
-                        .values()
-                        .stream()
-                        .noneMatch(e -> e.detail().getId().equals(d.getId()))
-                )
-            ) throw new BusinessException("订单存在未匹配的装箱明细，不能整单开单");
-            for (var entry : es.entrySet()) {
-                var r = rs.get(entry.getKey());
-                if (
-                    !matches(entry.getValue(), r) || r.actual() != entry.getValue().pairs()
-                ) throw new BusinessException("订单尚有缺箱、未满箱或装箱变更，不能开单");
+            customers.add(order(orderId).getCustomerId());
+            var expected = expected(orderId);
+            var received = received(orderId);
+            for (var detail : grouped.get(orderId)) {
+                if (detailHasShipping(detail.getId())) throw new BusinessException(
+                    "所选款已开出货单，请刷新后重试"
+                );
+                if (!lineReady(detail, expected, received)) throw new BusinessException(
+                    "所选款尚有缺箱、未满箱或装箱明细不完整，不能开单"
+                );
             }
-            ds.forEach(d -> expectedDetails.add(d.getId()));
         }
-        if (customerIds.size() > 1) throw new BusinessException("不同工厂客户的订单请分别开出货单");
-        if (
-            selected != null &&
-            !expectedDetails.equals(
-                selected.stream().map(OrderRecordDetail::getId).collect(Collectors.toSet())
-            )
-        ) throw new BusinessException("收货记录必须按订单整单开出货单，不能删减或增加明细");
+        if (customers.size() > 1) throw new BusinessException("不同工厂客户的款明细请分别开出货单");
     }
 
     public Long recordForTask(long taskId) {
         var rows = db.queryForList(
-            "SELECT DISTINCT record_id FROM receiving_record_shipping_note WHERE shipping_note_task_id=?",
+            "SELECT record_id FROM receiving_record_shipping_line WHERE shipping_note_task_id=? UNION SELECT record_id FROM receiving_record_shipping_note WHERE shipping_note_task_id=?",
             Long.class,
+            taskId,
             taskId
         );
         return rows.isEmpty() ? null : rows.get(0);
     }
 
-    public void link(long recordId, List<Long> orderIds, long taskId) {
-        for (long id : orderIds)
+    public void link(long recordId, List<OrderRecordDetail> selected, long taskId) {
+        for (var detail : selected)
             db.update(
-                "INSERT INTO receiving_record_shipping_note(record_id,order_id,shipping_note_task_id) VALUES(?,?,?)",
+                "INSERT INTO receiving_record_shipping_line(record_id,order_id,order_detail_id,shipping_note_task_id) VALUES(?,?,?,?)",
                 recordId,
-                id,
+                detail.getOrderId(),
+                detail.getId(),
                 taskId
             );
-        syncStatuses(orderIds);
+        syncStatuses(selected.stream().map(OrderRecordDetail::getOrderId).distinct().toList());
     }
 
     public void unlink(long taskId) {
         var ids = db.queryForList(
-            "SELECT order_id FROM receiving_record_shipping_note WHERE shipping_note_task_id=?",
+            "SELECT order_id FROM receiving_record_shipping_line WHERE shipping_note_task_id=? UNION SELECT order_id FROM receiving_record_shipping_note WHERE shipping_note_task_id=?",
             Long.class,
+            taskId,
             taskId
         );
-        db.update("DELETE FROM receiving_record_shipping_note WHERE shipping_note_task_id=?", taskId);
+        db.update(
+            "DELETE FROM receiving_record_shipping_line WHERE shipping_note_task_id=?",
+            taskId
+        );
+        db.update(
+            "DELETE FROM receiving_record_shipping_note WHERE shipping_note_task_id=?",
+            taskId
+        );
         syncStatuses(ids);
     }
 
@@ -765,15 +858,21 @@ public class ReceivingRecordService {
         }
     }
 
-    public void checkManualShipping(List<OrderRecordDetail> ds) {
-        for (long id : ds.stream().map(OrderRecordDetail::getOrderId).distinct().toList())
+
+    public void checkManualShipping(List<OrderRecordDetail> selected) {
+        for (var detail : selected)
             if (
+                db.queryForObject(
+                    "SELECT COUNT(*) FROM receiving_record_shipping_line WHERE order_detail_id=?",
+                    Long.class,
+                    detail.getId()
+                ) > 0 ||
                 db.queryForObject(
                     "SELECT COUNT(*) FROM receiving_record_shipping_note WHERE order_id=?",
                     Long.class,
-                    id
+                    detail.getOrderId()
                 ) > 0
-            ) throw new BusinessException("订单已从收货记录开单，请编辑原出货单，不能重复开单");
+            ) throw new BusinessException("这个款已从收货记录开单，不能重复开单");
     }
 
     public Long taskForRequest(String requestId) {
@@ -859,7 +958,8 @@ public class ReceivingRecordService {
                                     valid ? r.at().toString() : null
                                 );
                             })
-                            .toList()
+                            .toList(),
+                        detailHasShipping(detail.getId())
                     )
                 )
                 .toList(),
