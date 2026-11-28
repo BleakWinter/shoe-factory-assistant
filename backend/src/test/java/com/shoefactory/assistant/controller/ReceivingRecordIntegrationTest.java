@@ -1057,6 +1057,178 @@ class ReceivingRecordIntegrationTest {
     }
 
     @Test
+    void ledgerDatabasePaginationKeepsLatestSourcesAndLiteralSearch() throws Exception {
+        long first = postJson(
+            "/api/receiving-records",
+            receipt("page-source-first", List.of(box(1, "001", 10, ""), box(3, "001", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        long second = postJson(
+            "/api/receiving-records",
+            receipt("page-source-second", List.of(box(1, "002", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        long third = postJson(
+            "/api/receiving-records",
+            receipt("page-source-third", List.of(box(1, "003", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        db.update(
+            "UPDATE receiving_record SET finished_at=? WHERE id=?",
+            "2026-01-01 00:00:00",
+            first
+        );
+        db.update(
+            "UPDATE receiving_record SET finished_at=? WHERE id=?",
+            "2026-03-01 00:00:00",
+            second
+        );
+        db.update(
+            "UPDATE receiving_record SET finished_at=? WHERE id=?",
+            "2026-02-01 00:00:00",
+            third
+        );
+        assertThat(receiving.receivedLines(null, null, 1, 1).getRecords())
+            .extracting(r -> r.line().orderDetailId())
+            .containsExactly(11L);
+        assertThat(receiving.receivedLines(null, null, 2, 1).getRecords())
+            .extracting(r -> r.line().orderDetailId())
+            .containsExactly(12L);
+        var sourceSearch = receiving.receivedLines(receiving.get(first).recordNo(), null, 1, 20);
+        assertThat(sourceSearch.getTotal()).isEqualTo(2);
+        assertThat(sourceSearch.getRecords())
+            .extracting(r -> r.line().orderDetailId())
+            .containsExactly(11L, 31L);
+        assertThat(sourceSearch.getRecords().get(0).receipts())
+            .extracting(ReceiptSource::recordId)
+            .containsExactly(second, first);
+        assertThat(sourceSearch.getRecords().get(0).lastReceivedAt()).isEqualTo(
+            java.time.LocalDateTime.parse("2026-03-01T00:00:00")
+        );
+        var clamped = receiving.receivedLines(null, null, 0, 0);
+        assertThat(clamped.getPage()).isEqualTo(1);
+        assertThat(clamped.getSize()).isEqualTo(1);
+        assertThat(clamped.getTotal()).isEqualTo(3);
+        assertThat(
+            receiving.receivedLines(null, null, Integer.MAX_VALUE, 1000).getRecords()
+        ).isEmpty();
+        assertThat(receiving.receivedLines(null, null, 1, 1000).getSize()).isEqualTo(100);
+        db.update("UPDATE order_record SET customer_name=? WHERE id=1", "Percent_%! O'Reilly");
+        for (String keyword : List.of("%", "_", "!", "o'reilly", "PERCENT_%")) {
+            assertThat(receiving.receivedLines(keyword, null, 1, 20).getRecords())
+                .extracting(r -> r.line().orderDetailId())
+                .containsExactly(11L, 12L);
+        }
+        receiving.cancel(second);
+        assertThat(receiving.receivedLines(null, null, 1, 20).getRecords())
+            .extracting(r -> r.line().orderDetailId())
+            .containsExactly(12L, 31L, 11L);
+        db.update("UPDATE receiving_record SET finished_at=NULL WHERE id=?", first);
+        assertThat(receiving.receivedLines(null, null, 1, 20).getRecords())
+            .extracting(r -> r.line().orderDetailId())
+            .containsExactly(12L, 31L, 11L);
+    }
+
+    private long ledgerStatementCount() {
+        return db.queryForObject(
+            "SELECT COALESCE(SUM(EXECUTION_COUNT),0) FROM INFORMATION_SCHEMA.QUERY_STATISTICS " +
+                "WHERE SQL_STATEMENT NOT LIKE '%INFORMATION_SCHEMA.QUERY_STATISTICS%'",
+            Long.class
+        );
+    }
+
+    @Test
+    void ledgerQueriesStayBoundedByPageSizeAsShippedHistoryGrows() {
+        int historySize = 500;
+        var orderRows = new ArrayList<Object[]>();
+        var detailRows = new ArrayList<Object[]>();
+        var packingRows = new ArrayList<Object[]>();
+        var boxRows = new ArrayList<Object[]>();
+        var itemRows = new ArrayList<Object[]>();
+        for (int i = 0; i < historySize; i++) {
+            long orderId = 1000L + i,
+                detailId = 10000L + i,
+                packingId = 20000L + i;
+            String style = "PERF-STYLE-" + i;
+            orderRows.add(new Object[] { orderId, "PERF-" + i });
+            detailRows.add(new Object[] { detailId, orderId, style });
+            packingRows.add(new Object[] { packingId, orderId, style });
+            boxRows.add(new Object[] { orderId, detailId, packingId, "PERF-" + i, style });
+            itemRows.add(new Object[] { i + 1, orderId, detailId });
+        }
+        db.batchUpdate(
+            "INSERT INTO order_record(id,customer_id,order_no,customer_name,source_type) VALUES(?,1,?,'性能回归',1)",
+            orderRows
+        );
+        db.batchUpdate(
+            "INSERT INTO order_record_detail(id,order_id,development_no,quantity,carton_count,carton_start,carton_end) VALUES(?,?,?,10,1,'001','001')",
+            detailRows
+        );
+        db.batchUpdate(
+            "INSERT INTO order_packing_detail(id,order_id,company_style_no,total_pairs,carton_count,carton_start,carton_end) VALUES(?,?,?,10,1,'001','001')",
+            packingRows
+        );
+        db.update(
+            "INSERT INTO receiving_record(id,record_no,status,order_count,received_box_count,received_pairs,finished_at) VALUES(1000,'PERF-RECEIPT','CLOSED',500,500,5000,'2026-01-01 00:00:00')"
+        );
+        db.batchUpdate(
+            "INSERT INTO receiving_record_box(record_id,order_id,order_detail_id,packing_detail_id,order_no,development_no,carton_no,expected_pairs,actual_pairs,received,received_at) VALUES(1000,?,?,?,?,?,'001',10,10,1,'2026-01-01 00:00:00')",
+            boxRows
+        );
+        db.update(
+            "INSERT INTO shipping_note_task(id,task_no,customer_id,source_type,item_count,total_carton_count,total_pairs) VALUES(1000,'PERF-SHIPPING',1,1,500,500,5000)"
+        );
+        db.batchUpdate(
+            "INSERT INTO shipping_note_task_item(task_id,line_no,order_id,source_detail_id) VALUES(1000,?,?,?)",
+            itemRows
+        );
+        db.execute("SET QUERY_STATISTICS_MAX_ENTRIES 2000");
+        db.execute("SET QUERY_STATISTICS TRUE");
+        try {
+            long before = ledgerStatementCount();
+            var empty = receiving.receivedLines(null, "未开单", 1, 20);
+            assertThat(ledgerStatementCount() - before)
+                .as("empty filtered result must not enrich shipped history")
+                .isLessThanOrEqualTo(4);
+            assertThat(empty.getTotal()).isZero();
+            assertThat(empty.getRecords()).isEmpty();
+            before = ledgerStatementCount();
+            var firstPage = receiving.receivedLines(null, "已开单", 1, 20);
+            assertThat(ledgerStatementCount() - before)
+                .as("only the current page needs order and packing data")
+                .isLessThanOrEqualTo(80);
+            assertThat(firstPage.getTotal()).isEqualTo(historySize);
+            assertThat(firstPage.getRecords()).hasSize(20);
+            assertThat(firstPage.getRecords().get(0).line().orderDetailId()).isEqualTo(10499L);
+            assertThat(firstPage.getRecords().get(19).line().orderDetailId()).isEqualTo(10480L);
+            assertThat(firstPage.getRecords()).allMatch(
+                r ->
+                    r.shippingStatus().equals("已开单") &&
+                    r.issue() == null &&
+                    r.receipts().size() == 1
+            );
+            var secondPage = receiving.receivedLines(null, "已开单", 2, 20);
+            assertThat(secondPage.getTotal()).isEqualTo(historySize);
+            assertThat(secondPage.getRecords().get(0).line().orderDetailId()).isEqualTo(10479L);
+            before = ledgerStatementCount();
+            assertThat(
+                receiving.receivedLines("no-matching-receipt", "已开单", 1, 20).getTotal()
+            ).isZero();
+            assertThat(ledgerStatementCount() - before)
+                .as("unmatched keyword must stop after counting")
+                .isLessThanOrEqualTo(4);
+        } finally {
+            db.execute("SET QUERY_STATISTICS FALSE");
+        }
+    }
+
+    @Test
     void optionalOrderFieldsAreSafeForMobileSearch() throws Exception {
         db.update("UPDATE order_record SET order_no=NULL,customer_name=NULL WHERE id=1");
         db.update("UPDATE order_record_detail SET development_no=NULL WHERE id=11");

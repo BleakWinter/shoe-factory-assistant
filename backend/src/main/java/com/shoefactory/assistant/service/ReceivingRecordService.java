@@ -17,6 +17,7 @@ import java.util.*;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +28,7 @@ import org.springframework.transaction.annotation.Isolation;
 public class ReceivingRecordService {
 
     private final JdbcTemplate db;
+    private final NamedParameterJdbcTemplate namedDb;
     private final OrderRecordMapper orders;
     private final OrderRecordDetailMapper details;
     private final OrderPackingDetailMapper packing;
@@ -40,6 +42,7 @@ public class ReceivingRecordService {
         OrderPackingDetailMapper packing
     ) {
         this.db = db;
+        this.namedDb = new NamedParameterJdbcTemplate(db);
         this.orders = orders;
         this.details = details;
         this.packing = packing;
@@ -819,22 +822,37 @@ public class ReceivingRecordService {
         if (customers.size() > 1) throw new BusinessException("不同工厂客户的款明细请分别开出货单");
     }
 
-    private List<ReceiptSource> sources(long detailId) {
-        return db.query(
-            "SELECT r.id,r.record_no,r.finished_at,r.operator,COUNT(*) AS box_count,SUM(b.actual_pairs) AS pairs FROM receiving_record_box b JOIN receiving_record r ON r.id=b.record_id WHERE b.order_detail_id=? AND b.received=1 AND r.status<>'CANCELLED' GROUP BY r.id,r.record_no,r.finished_at,r.operator ORDER BY r.finished_at DESC,r.id DESC",
-            (rs, n) ->
-                new ReceiptSource(
-                    rs.getLong("id"),
-                    rs.getString("record_no"),
-                    rs.getTimestamp("finished_at") == null
-                        ? null
-                        : rs.getTimestamp("finished_at").toLocalDateTime(),
-                    rs.getString("operator"),
-                    rs.getInt("box_count"),
-                    rs.getInt("pairs")
-                ),
-            detailId
+    private Map<Long, List<ReceiptSource>> sources(Collection<Long> detailIds) {
+        var result = new HashMap<Long, List<ReceiptSource>>();
+        if (detailIds.isEmpty()) return result;
+        namedDb.query(
+            "SELECT b.order_detail_id,r.id,r.record_no,r.finished_at,r.operator,COUNT(*) AS box_count,SUM(b.actual_pairs) AS pairs " +
+                "FROM receiving_record_box b JOIN receiving_record r ON r.id=b.record_id " +
+                "WHERE b.order_detail_id IN (:ids) AND b.received=1 AND r.status<>'CANCELLED' " +
+                "GROUP BY b.order_detail_id,r.id,r.record_no,r.finished_at,r.operator " +
+                "ORDER BY r.finished_at DESC,r.id DESC",
+            Map.of("ids", detailIds),
+            rs -> {
+                var at = rs.getTimestamp("finished_at");
+                result
+                    .computeIfAbsent(rs.getLong("order_detail_id"), id -> new ArrayList<>())
+                    .add(
+                        new ReceiptSource(
+                            rs.getLong("id"),
+                            rs.getString("record_no"),
+                            at == null ? null : at.toLocalDateTime(),
+                            rs.getString("operator"),
+                            rs.getInt("box_count"),
+                            rs.getInt("pairs")
+                        )
+                    );
+            }
         );
+        return result;
+    }
+
+    private List<ReceiptSource> sources(long detailId) {
+        return sources(List.of(detailId)).getOrDefault(detailId, List.of());
     }
 
     private Line ledgerLine(
@@ -900,6 +918,7 @@ public class ReceivingRecordService {
         );
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageResponse<ReceivedLine> receivedLines(
         String keyword,
         String shippingStatus,
@@ -909,20 +928,93 @@ public class ReceivingRecordService {
         if (
             !clean(shippingStatus).isEmpty() && !Set.of("未开单", "已开单").contains(shippingStatus)
         ) throw new BusinessException("请选择已开单或未开单");
-        var ids = db.queryForList(
-            "SELECT DISTINCT b.order_detail_id FROM receiving_record_box b JOIN receiving_record r ON r.id=b.record_id WHERE b.received=1 AND b.order_detail_id IS NOT NULL AND r.status<>'CANCELLED'",
+        page = Math.max(1, page);
+        size = Math.max(1, Math.min(100, size));
+        long offset = (long) (page - 1) * size;
+        var params = new HashMap<String, Object>();
+        String from =
+            " FROM receiving_record_box b JOIN receiving_record r ON r.id=b.record_id " +
+            "JOIN order_record_detail d ON d.id=b.order_detail_id JOIN order_record o ON o.id=d.order_id " +
+            "WHERE b.received=1 AND r.status<>'CANCELLED'";
+        if (!clean(shippingStatus).isEmpty()) {
+            from +=
+                " AND " +
+                ("未开单".equals(shippingStatus) ? "NOT " : "") +
+                "EXISTS(SELECT 1 FROM shipping_note_task_item i WHERE i.source_detail_id=d.id)";
+        }
+        String q = clean(keyword).toLowerCase(Locale.ROOT);
+        if (!q.isEmpty()) {
+            params.put(
+                "keyword",
+                "%" + q.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+            );
+            // Search all receipt sources without changing the latest-receipt ordering or returned sources.
+            from +=
+                " AND d.id IN (SELECT matched_details.order_detail_id FROM (" +
+                "SELECT DISTINCT search_box.order_detail_id FROM receiving_record_box search_box " +
+                "JOIN receiving_record search_record ON search_record.id=search_box.record_id " +
+                "JOIN order_record_detail search_detail ON search_detail.id=search_box.order_detail_id " +
+                "JOIN order_record search_order ON search_order.id=search_detail.order_id " +
+                "WHERE search_box.received=1 AND search_record.status<>'CANCELLED' " +
+                "AND LOWER(CONCAT(COALESCE(search_order.order_no,''),' ',COALESCE(search_order.customer_name,''),' '," +
+                "COALESCE(search_detail.development_no,''),' ',search_record.record_no,' ',COALESCE(search_record.operator,''))) " +
+                "LIKE :keyword ESCAPE '!') matched_details)";
+        }
+        long total = namedDb.queryForObject(
+            "SELECT COUNT(DISTINCT d.id)" + from,
+            params,
             Long.class
+        );
+        var response = new PageResponse<ReceivedLine>();
+        response.setPage(page);
+        response.setSize(size);
+        response.setTotal(total);
+        response.setRecords(List.of());
+        if (offset >= total) return response;
+
+        // Filter and paginate before loading packing models; history outside this page needs no enrichment.
+        params.put("limit", size);
+        params.put("offset", offset);
+        var ids = namedDb.queryForList(
+            "SELECT d.id" +
+                from +
+                " GROUP BY d.id " +
+                "ORDER BY CASE WHEN MAX(r.finished_at) IS NULL THEN 1 ELSE 0 END,MAX(r.finished_at) DESC,d.id DESC " +
+                "LIMIT :limit OFFSET :offset",
+            params,
+            Long.class
+        );
+        if (ids.isEmpty()) return response;
+        var pageDetails = details
+            .selectBatchIds(ids)
+            .stream()
+            .collect(Collectors.toMap(OrderRecordDetail::getId, d -> d));
+        var orderIds = pageDetails
+            .values()
+            .stream()
+            .map(OrderRecordDetail::getOrderId)
+            .distinct()
+            .toList();
+        var pageOrders = orders
+            .selectBatchIds(orderIds)
+            .stream()
+            .collect(Collectors.toMap(OrderRecord::getId, o -> o));
+        var receiptsByDetail = sources(ids);
+        var shippedIds = new HashSet<>(
+            namedDb.queryForList(
+                "SELECT DISTINCT source_detail_id FROM shipping_note_task_item WHERE source_detail_id IN (:ids)",
+                Map.of("ids", ids),
+                Long.class
+            )
         );
         var models = new HashMap<Long, Map<String, Expected>>();
         var stocks = new HashMap<Long, Map<String, Received>>();
         var issues = new HashMap<Long, String>();
         var result = new ArrayList<ReceivedLine>();
-        String q = clean(keyword).toLowerCase(Locale.ROOT);
         for (long id : ids) {
-            var detail = details.selectById(id);
-            if (detail == null) continue;
+            var detail = pageDetails.get(id);
             long orderId = detail.getOrderId();
-            var order = order(orderId);
+            var order = pageOrders.get(orderId);
             if (!models.containsKey(orderId) && !issues.containsKey(orderId)) {
                 try {
                     models.put(orderId, expected(orderId));
@@ -931,11 +1023,8 @@ public class ReceivingRecordService {
                     issues.put(orderId, ex.getMessage());
                 }
             }
-            boolean shipped = detailHasShipping(id);
-            String state = shipped ? "已开单" : "未开单";
-            if (!clean(shippingStatus).isEmpty() && !state.equals(shippingStatus)) continue;
-            var receipts = sources(id);
-            if (receipts.isEmpty()) continue;
+            boolean shipped = shippedIds.contains(id);
+            var receipts = receiptsByDetail.getOrDefault(id, List.of());
             String issue = issues.get(orderId);
             var line =
                 issue == null
@@ -945,18 +1034,6 @@ public class ReceivingRecordService {
                 line = ledgerSnapshot(detail);
                 issue = "装箱信息已变化，请先核对";
             }
-            String search =
-                clean(order.getOrderNo()) +
-                " " +
-                clean(order.getCustomerName()) +
-                " " +
-                clean(detail.getDevelopmentNo()) +
-                " " +
-                receipts
-                    .stream()
-                    .map(r -> r.recordNo() + " " + clean(r.operator()))
-                    .collect(Collectors.joining(" "));
-            if (!q.isEmpty() && !search.toLowerCase(Locale.ROOT).contains(q)) continue;
             var last = receipts
                 .stream()
                 .map(ReceiptSource::receivedAt)
@@ -969,20 +1046,15 @@ public class ReceivingRecordService {
                     order.getOrderNo(),
                     order.getCustomerName(),
                     line,
-                    state,
+                    shipped ? "已开单" : "未开单",
                     receipts,
                     last,
                     issue
                 )
             );
         }
-        result.sort(
-            Comparator.comparing(
-                ReceivedLine::lastReceivedAt,
-                Comparator.nullsLast(Comparator.reverseOrder())
-            ).thenComparing(r -> r.line().orderDetailId(), Comparator.reverseOrder())
-        );
-        return page(result, page, size);
+        response.setRecords(result);
+        return response;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
