@@ -1419,4 +1419,155 @@ class ReceivingRecordIntegrationTest {
         assertThat(order.path("customer").asText()).isEmpty();
         assertThat(order.path("lines").get(0).path("dev").asText()).isEmpty();
     }
+
+
+    @Test
+    void receiptStatusFiltersUseLiveShipmentsBeforePagination() throws Exception {
+        long first = fullReceipt();
+        long other = postJson(
+            "/api/receiving-records",
+            receipt("status-other", List.of(box(2, "004", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        long cancelled = postJson(
+            "/api/receiving-records",
+            receipt("status-cancelled", List.of(box(3, "001", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        receiving.cancel(cancelled);
+        db.update(
+            "UPDATE receiving_record SET status='CLOSED',finished_at='2026-01-01 00:00:00' WHERE id=?",
+            first
+        );
+        db.update(
+            "UPDATE receiving_record SET finished_at='2026-02-01 00:00:00' WHERE id=?",
+            other
+        );
+        var pending = receiving.list(null, "待开单", null, null, 1, 1);
+        assertThat(pending.getTotal()).isEqualTo(2);
+        assertThat(pending.getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(other);
+        assertThat(receiving.list(null, "待开单", null, null, 2, 1).getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(first);
+        assertThat(receiving.list(null, "已完成", null, null, 1, 20).getTotal()).isZero();
+        assertThat(receiving.list(null, "已取消", null, null, 1, 20).getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(cancelled);
+        assertThat(receiving.list(null, "待开单", null, null, 1, 20, 2L).getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(other);
+        assertThat(
+            receiving
+                .list(
+                    null,
+                    "待开单",
+                    java.time.LocalDate.of(2026, 2, 1),
+                    java.time.LocalDate.of(2026, 2, 1),
+                    1,
+                    20
+                )
+                .getRecords()
+        )
+            .extracting(r -> r.id())
+            .containsExactly(other);
+        long taskA = postJson(
+            "/api/shipping-note-tasks",
+            shipment(first, "status-ship-a", List.of(11L)),
+            200
+        )
+            .path("id")
+            .asLong();
+        assertThat(receiving.list(null, "部分开单", null, null, 1, 20).getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(first);
+        assertThat(receiving.list(null, "待开单", null, null, 1, 20).getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(other);
+        long taskB = postJson(
+            "/api/shipping-note-tasks",
+            shipment(first, "status-ship-b", List.of(12L)),
+            200
+        )
+            .path("id")
+            .asLong();
+        // A stale stored status must not hide a live completed receipt.
+        db.update("UPDATE receiving_record SET status='RECEIVED' WHERE id=?", first);
+        assertThat(receiving.list(null, "已完成", null, null, 1, 20).getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(first);
+        assertThat(receiving.list(null, "部分开单", null, null, 1, 20).getTotal()).isZero();
+        mvc.perform(
+            get("/api/receiving-records")
+                .param("status", "已完成")
+                .param("page", "1")
+                .param("size", "1")
+        ).andExpect(status().isOk());
+        mvc.perform(delete("/api/shipping-note-tasks/" + taskA)).andExpect(status().isOk());
+        assertThat(receiving.list(null, "部分开单", null, null, 1, 20).getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(first);
+        mvc.perform(delete("/api/shipping-note-tasks/" + taskB)).andExpect(status().isOk());
+        assertThat(receiving.list(null, "待开单", null, null, 1, 20).getTotal()).isEqualTo(2);
+        assertThat(receiving.list(null, "unknown", null, null, 1, 20).getTotal()).isZero();
+    }
+
+    @Test
+    void receiptStatusFiltersKeepLegacyPackingResolution() throws Exception {
+        long first = fullReceipt();
+        postJson(
+            "/api/shipping-note-tasks",
+            shipment(first, "legacy-status-ship", List.of(11L)),
+            200
+        );
+        db.update(
+            "UPDATE receiving_record_box SET order_detail_id=NULL WHERE record_id=? AND order_detail_id=11",
+            first
+        );
+        assertThat(receiving.get(first).orders().get(0).lines()).hasSize(2);
+        assertThat(receiving.list(null, "部分开单", null, null, 1, 20).getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(first);
+        assertThat(receiving.list(null, "待开单", null, null, 1, 20).getTotal()).isZero();
+    }
+
+    @Test
+    void receiptStatusFilteringDoesNotEnrichHistoryOutsideThePage() throws Exception {
+        long current = fullReceipt();
+        var rows = new ArrayList<Object[]>();
+        long base = current + 1000;
+        for (int i = 0; i < 500; i++) rows.add(new Object[] { base + i, "FILTER-HISTORY-" + i });
+        db.batchUpdate(
+            "INSERT INTO receiving_record(id,record_no,status,finished_at) VALUES(?,?,'CANCELLED','2020-01-01 00:00:00')",
+            rows
+        );
+        db.execute("SET QUERY_STATISTICS_MAX_ENTRIES 2000");
+        db.execute("SET QUERY_STATISTICS TRUE");
+        try {
+            long before = ledgerStatementCount();
+            var pending = receiving.list(null, "待开单", null, null, 1, 20);
+            assertThat(pending.getTotal()).isEqualTo(1);
+            assertThat(pending.getRecords())
+                .extracting(r -> r.id())
+                .containsExactly(current);
+            assertThat(ledgerStatementCount() - before).isLessThanOrEqualTo(35);
+            before = ledgerStatementCount();
+            var history = receiving.list(null, "已取消", null, null, 2, 20);
+            assertThat(history.getTotal()).isEqualTo(500);
+            assertThat(history.getRecords()).hasSize(20);
+            assertThat(history.getRecords().get(0).id()).isEqualTo(base + 479);
+            assertThat(history.getRecords()).allMatch(r -> r.cancelled());
+            assertThat(ledgerStatementCount() - before).isLessThanOrEqualTo(50);
+            before = ledgerStatementCount();
+            assertThat(receiving.list(null, "已完成", null, null, 1, 20).getTotal()).isZero();
+            assertThat(ledgerStatementCount() - before).isLessThanOrEqualTo(3);
+        } finally {
+            db.execute("SET QUERY_STATISTICS FALSE");
+        }
+    }
 }

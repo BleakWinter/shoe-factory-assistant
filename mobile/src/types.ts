@@ -1,6 +1,6 @@
 export type Tab = "orders" | "receiving" | "records" | "more";
 export type DetailSegment = "styles" | "packing" | "history";
-export type RecordSegment = "records" | "owed";
+export type RecordStatusFilter = "" | ReceivingRecord["status"];
 
 export type View =
   | { kind: "list" }

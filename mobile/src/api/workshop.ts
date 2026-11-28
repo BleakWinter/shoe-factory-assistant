@@ -1,4 +1,4 @@
-import type { Order, ReceivingRecord, SessionBox } from "../types";
+import type { Order, ReceivingRecord, RecordStatusFilter, SessionBox } from "../types";
 
 interface ServerBox {
   id: number;
@@ -160,9 +160,15 @@ export function fetchWorkshopOrders(
   if (orderId !== undefined) params.set("orderId", String(orderId));
   return request<Page<Order>>(`/workshop/orders?${params}`, undefined, "GET", signal);
 }
-export async function fetchWorkshopRecords(page: number, orderId?: number, signal?: AbortSignal) {
+export async function fetchWorkshopRecords(
+  page: number,
+  orderId?: number,
+  signal?: AbortSignal,
+  status: RecordStatusFilter = "",
+) {
   const params = new URLSearchParams({ page: String(page), size: "20" });
   if (orderId !== undefined) params.set("orderId", String(orderId));
+  if (status) params.set("status", status);
   const data = await request<Page<ServerRecord>>(
     `/receiving-records?${params}`,
     undefined,

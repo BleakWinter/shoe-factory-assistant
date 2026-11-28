@@ -6,7 +6,7 @@ import type {
   Order,
   ReceiveSheetState,
   ReceivingRecord,
-  RecordSegment,
+  RecordStatusFilter,
   SessionBox,
   Tab,
   View,
@@ -88,12 +88,10 @@ export default function App() {
   const [receiveQuery, setReceiveQuery] = useState("");
   const [detailSegment, setDetailSegment] = useState<DetailSegment>("styles");
   const [expandedLine, setExpandedLine] = useState<string | null>(null);
-  const [recordSegment, setRecordSegment] = useState<RecordSegment>("records");
+  const [recordStatus, setRecordStatus] = useState<RecordStatusFilter>("");
   const [receiveSheet, setReceiveSheet] = useState<ReceiveSheetState | null>(null);
 
-  const ordersActive =
-    view.kind === "list" &&
-    (tab === "orders" || tab === "receiving" || (tab === "records" && recordSegment === "owed"));
+  const ordersActive = view.kind === "list" && (tab === "orders" || tab === "receiving");
   const query = tab === "orders" ? orderQuery : tab === "receiving" ? receiveQuery : "";
   const includeCartons = tab === "receiving";
   const acceptOrders = useCallback((loaded: Order[]) => {
@@ -124,14 +122,16 @@ export default function App() {
   });
   const recordOrderId = view.kind === "orderDetail" ? view.orderId : undefined;
   const needsRecords =
-    (tab === "records" && view.kind === "list" && recordSegment === "records") ||
+    (tab === "records" && view.kind === "list") ||
     (view.kind === "orderDetail" && detailSegment === "history");
+  const activeRecordStatus = tab === "records" && view.kind === "list" ? recordStatus : "";
   const fetchRecordsPage = useCallback(
-    (page: number, signal: AbortSignal) => fetchWorkshopRecords(page, recordOrderId, signal),
-    [recordOrderId],
+    (page: number, signal: AbortSignal) =>
+      fetchWorkshopRecords(page, recordOrderId, signal, activeRecordStatus),
+    [recordOrderId, activeRecordStatus],
   );
   const recordPager = usePagedList({
-    listKey: `records:${recordOrderId ?? "all"}`,
+    listKey: `records:${recordOrderId ?? "all"}:${activeRecordStatus}`,
     enabled: needsRecords,
     fetchPage: fetchRecordsPage,
     onPage: acceptRecords,
@@ -252,8 +252,8 @@ export default function App() {
     if (view.kind === "receiveResult") {
       return `result-${view.recordId}`;
     }
-    return `tab-${tab}-${tab === "records" ? recordSegment : "list"}`;
-  }, [tab, view, recordSegment]);
+    return `tab-${tab}-${tab === "records" ? recordStatus : "list"}`;
+  }, [tab, view, recordStatus]);
 
   const switchTab = (next: Tab) => {
     setTab(next);
@@ -262,9 +262,6 @@ export default function App() {
     setReceiveQuery("");
     setDetailSegment("styles");
     setExpandedLine(null);
-    if (next === "records") {
-      setRecordSegment("records");
-    }
   };
 
   const openOrder = (orderId: number) => {
@@ -276,7 +273,6 @@ export default function App() {
 
   const openRecord = (recordId: string) => {
     setTab("records");
-    setRecordSegment("records");
     setView({ kind: "recordDetail", recordId });
   };
 
@@ -463,7 +459,6 @@ export default function App() {
     const recordId = view.recordId;
     setSession([]);
     setTab("records");
-    setRecordSegment("records");
     setView({ kind: "recordDetail", recordId });
   };
 
@@ -541,15 +536,12 @@ export default function App() {
   } else if (tab === "records") {
     page = (
       <RecordsPage
-        orders={visibleOrders}
         records={visibleRecords}
-        segment={recordSegment}
+        status={recordStatus}
         loading={recordsLoading}
-        ordersLoading={orderPager.loading || orderPager.hasMore}
         recordsTotal={recordPager.loaded ? recordPager.total : undefined}
-        onSegmentChange={setRecordSegment}
+        onStatusChange={setRecordStatus}
         onOpenRecord={openRecord}
-        onGoReceiveOrder={(orderNo) => goReceiving(orderNo)}
       />
     );
   } else {

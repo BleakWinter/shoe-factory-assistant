@@ -656,7 +656,22 @@ public class ReceivingRecordService {
             params.put("orderId", orderId);
         }
         String q = clean(keyword).toLowerCase(Locale.ROOT);
-        if (q.isEmpty() && clean(status).isEmpty()) {
+        String requestedStatus = clean(status);
+        // Legacy boxes without a detail ID need the packing-based resolution performed by get().
+        boolean legacyStatus =
+            q.isEmpty() &&
+            !requestedStatus.isEmpty() &&
+            !"已取消".equals(requestedStatus) &&
+            namedDb.queryForObject(
+                "SELECT COUNT(*) FROM receiving_record r" +
+                    where +
+                    " AND r.status<>'CANCELLED' AND EXISTS(SELECT 1 FROM receiving_record_box legacy_box " +
+                    "WHERE legacy_box.record_id=r.id AND legacy_box.received=1 AND legacy_box.order_detail_id IS NULL)",
+                params,
+                Long.class
+            ) > 0;
+        if (q.isEmpty() && !legacyStatus) {
+            where += recordStatusFilter(requestedStatus);
             page = Math.max(1, page);
             size = Math.max(1, Math.min(100, size));
             long total = namedDb.queryForObject(
@@ -730,6 +745,35 @@ public class ReceivingRecordService {
             )
             .toList();
         return page(records, page, size);
+    }
+
+
+    private static String recordStatusFilter(String status) {
+        if (status.isEmpty()) return "";
+        if ("已取消".equals(status)) return " AND r.status='CANCELLED'";
+        // Use live shipment items, including manual and historical shipments, rather than cached head status.
+        String lines =
+            "SELECT 1 FROM receiving_record_box status_box " +
+            "JOIN order_record_detail status_detail ON status_detail.id=status_box.order_detail_id " +
+            "AND status_detail.order_id=status_box.order_id " +
+            "WHERE status_box.record_id=r.id AND status_box.received=1";
+        String shipped =
+            "EXISTS(SELECT 1 FROM shipping_note_task_item status_item " +
+            "WHERE status_item.order_id=status_box.order_id AND status_item.source_detail_id=status_detail.id)";
+        String hasShipped = "EXISTS(" + lines + " AND " + shipped + ")";
+        String hasUnshipped = "EXISTS(" + lines + " AND NOT " + shipped + ")";
+        return switch (status) {
+            case "待开单" -> " AND r.status<>'CANCELLED' AND NOT " + hasShipped;
+            case "部分开单" -> " AND r.status<>'CANCELLED' AND " +
+                hasShipped +
+                " AND " +
+                hasUnshipped;
+            case "已完成" -> " AND r.status<>'CANCELLED' AND " +
+                hasShipped +
+                " AND NOT " +
+                hasUnshipped;
+            default -> " AND 1=0";
+        };
     }
 
     private static String status(Record r) {

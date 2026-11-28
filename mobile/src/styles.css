@@ -318,12 +318,6 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
-.owed-title {
-  font-size: 15px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
 .meta {
   font-size: 12px;
   color: #5f6873;
@@ -891,13 +885,8 @@ button:disabled {
   margin-top: 6px;
 }
 
-.box-short-tip,
-.owed-missing {
+.box-short-tip {
   margin-top: 5px;
-}
-
-.owed-foot {
-  margin-top: 6px;
 }
 
 .page-action {
@@ -949,4 +938,32 @@ button:disabled {
 .btn.danger {
   color: #b42318;
   border-color: #e5ada7;
+}
+
+.record-filters {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.record-filters label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+}
+
+.record-filters select {
+  flex: 1;
+  min-width: 0;
+  max-width: 220px;
+  height: 42px;
+  padding: 0 10px;
+  border: 1px solid #d7dce2;
+  border-radius: 10px;
+  background: #fff;
+  color: #1f2328;
+  font: inherit;
+  font-size: 16px;
 }
