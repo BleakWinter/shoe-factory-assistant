@@ -97,7 +97,6 @@ export default function ReceivingRecordListPage() {
   };
   const columns: ColumnsType<ReceivedLine> = [
     { title: "订单号", dataIndex: "orderNo", width: 150, render: formatEmpty },
-    { title: "客户", dataIndex: "customerName", width: 120, render: formatEmpty },
     {
       title: "款号 / 明细行",
       dataIndex: ["line", "developmentNo"],
@@ -156,7 +155,10 @@ export default function ReceivingRecordListPage() {
             {(s.missingBoxes > 0 || s.shortBoxes > 0) && (
               <div>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  缺 {s.missingBoxes} 箱 · 未满 {s.shortBoxes} 箱
+                  {[
+                    s.missingBoxes ? `缺 ${s.missingBoxes} 箱` : "",
+                    s.shortBoxes ? `未满 ${s.shortBoxes} 箱` : "",
+                  ].filter(Boolean).join(" · ")}
                 </Typography.Text>
               </div>
             )}
@@ -223,7 +225,7 @@ export default function ReceivingRecordListPage() {
           loading={loading}
           columns={columns}
           dataSource={rows}
-          scroll={{ x: 1250 }}
+          scroll={{ x: 1050 }}
           rowSelection={{
             selectedRowKeys: selected,
             preserveSelectedRowKeys: true,
@@ -242,33 +244,7 @@ export default function ReceivingRecordListPage() {
           expandable={{
             rowExpandable: (row) => row.line.boxes.length > 0,
             expandedRowRender: (row) => (
-              <div className="receiving-box-detail">
-                {row.line.boxes.map((box) => (
-                  <div className="receiving-box-row" key={box.cartonNo}>
-                    <strong>箱 {box.cartonNo}</strong>
-                    <span>
-                      {box.actualPairs} / {box.expectedPairs} 双
-                    </span>
-                    <span>
-                      {!box.received
-                        ? "未收"
-                        : box.actualPairs < box.expectedPairs
-                          ? "未满"
-                          : "满箱"}
-                    </span>
-                    <span>
-                      {row.shippingStatus === "未开单" &&
-                        box.received &&
-                        box.actualPairs < box.expectedPairs &&
-                        box.receivedRecordId && (
-                          <Button size="small" onClick={() => markFull(row, box)}>
-                            标记补满
-                          </Button>
-                        )}
-                    </span>
-                  </div>
-                ))}
-              </div>
+              <ReceivedBoxGrid row={row} onMarkFull={(box) => markFull(row, box)} />
             ),
           }}
           pagination={{
@@ -315,5 +291,85 @@ export default function ReceivingRecordListPage() {
         </Space>
       </div>
     </div>
+  );
+}
+
+type BoxFilter = "all" | "full" | "short" | "missing";
+
+function boxState(box: ReceivingRecordBox): Exclude<BoxFilter, "all"> {
+  return !box.received ? "missing" : box.actualPairs < box.expectedPairs ? "short" : "full";
+}
+
+function ReceivedBoxGrid({
+  row,
+  onMarkFull,
+}: {
+  row: ReceivedLine;
+  onMarkFull: (box: ReceivingRecordBox) => void;
+}) {
+  const [filter, setFilter] = useState<BoxFilter>("all");
+  const stats = getLineStats(row.line);
+  const filters: { value: BoxFilter; label: string; count: number }[] = [
+    { value: "all", label: "全部", count: stats.totalBoxes },
+    { value: "full", label: "满箱", count: stats.receivedBoxes - stats.shortBoxes },
+    { value: "short", label: "未满", count: stats.shortBoxes },
+    { value: "missing", label: "未收", count: stats.missingBoxes },
+  ];
+  const boxes = row.line.boxes.filter((box) => filter === "all" || boxState(box) === filter);
+  return (
+    <section className="receiving-ledger-detail" aria-label={`${row.line.developmentNo} 箱明细`}>
+      <div className="receiving-ledger-detail-head">
+        <div className="receiving-ledger-detail-summary">
+          <strong>箱明细</strong>
+          <span>
+            应收 {stats.totalBoxes} 箱 · 实收 {stats.receivedBoxes} 箱
+          </span>
+        </div>
+        <div className="receiving-ledger-box-filters" role="group" aria-label="箱状态筛选">
+          {filters.map((item) => (
+            <Button
+              key={item.value}
+              size="small"
+              type={filter === item.value ? "primary" : "default"}
+              aria-pressed={filter === item.value}
+              onClick={() => setFilter(item.value)}
+            >
+              {item.label} {item.count}
+            </Button>
+          ))}
+        </div>
+      </div>
+      {boxes.length ? (
+        <div className="receiving-ledger-box-grid" role="list" aria-label="箱号列表" tabIndex={0}>
+          {boxes.map((box) => {
+            const state = boxState(box);
+            const label = state === "missing" ? "未收" : state === "short" ? "未满" : "满箱";
+            return (
+              <div className={`receiving-ledger-box ${state}`} key={box.cartonNo} role="listitem">
+                <div className="receiving-ledger-box-head">
+                  <strong>箱 {box.cartonNo}</strong>
+                  <Tag color={state === "full" ? "green" : state === "short" ? "orange" : "default"}>
+                    {label}
+                  </Tag>
+                </div>
+                <div className="receiving-ledger-box-pairs">
+                  实收 <strong>{box.actualPairs}</strong> / {box.expectedPairs} 双
+                </div>
+                {state === "short" && (
+                  <div className="receiving-ledger-box-reason">{box.shortReason || "未填原因"}</div>
+                )}
+                {row.shippingStatus === "未开单" && state === "short" && Boolean(box.receivedRecordId) && (
+                  <Button size="small" onClick={() => onMarkFull(box)}>
+                    标记补满
+                  </Button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="receiving-ledger-box-empty">当前筛选下没有箱子</div>
+      )}
+    </section>
   );
 }
