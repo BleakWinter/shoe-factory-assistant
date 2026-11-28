@@ -8,6 +8,7 @@ interface OrdersPageProps {
   orders: Order[];
   records: ReceivingRecord[];
   query: string;
+  loading?: boolean;
   onQueryChange: (value: string) => void;
   onOpenOrder: (orderId: number) => void;
 }
@@ -16,6 +17,7 @@ export function OrdersPage({
   orders,
   records,
   query,
+  loading = false,
   onQueryChange,
   onOpenOrder,
 }: OrdersPageProps) {
@@ -46,7 +48,7 @@ export function OrdersPage({
       </label>
 
       {filteredOrders.length === 0 ? (
-        <div className="empty">没有匹配的订单</div>
+        <div className="empty">{loading ? "正在查找订单…" : "没有匹配的订单"}</div>
       ) : (
         filteredOrders.map((order) => {
           const stats = orderStats(order);

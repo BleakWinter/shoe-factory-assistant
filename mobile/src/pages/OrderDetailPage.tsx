@@ -13,6 +13,7 @@ import { Tag } from "../components/Tag";
 interface OrderDetailPageProps {
   order: Order;
   records: ReceivingRecord[];
+  recordsLoading?: boolean;
   segment: DetailSegment;
   expandedLine: string | null;
   onSegmentChange: (segment: DetailSegment) => void;
@@ -24,6 +25,7 @@ interface OrderDetailPageProps {
 export function OrderDetailPage({
   order,
   records,
+  recordsLoading = false,
   segment,
   expandedLine,
   onSegmentChange,
@@ -180,9 +182,15 @@ export function OrderDetailPage({
             record.orders.some((recordOrder) => recordOrder.id === order.id),
           ).length === 0 ? (
             <div className="empty">
-              这单还没有收货记录
-              <br />
-              收完货结束收货后自动生成
+              {recordsLoading ? (
+                "正在加载收货记录…"
+              ) : (
+                <>
+                  这单还没有收货记录
+                  <br />
+                  收完货结束收货后自动生成
+                </>
+              )}
             </div>
           ) : (
             records

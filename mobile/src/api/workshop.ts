@@ -44,9 +44,11 @@ async function request<T>(
   url: string,
   body?: unknown,
   method = body === undefined ? "GET" : "POST",
+  signal?: AbortSignal,
 ): Promise<T> {
   const response = await fetch(`/api${url}`, {
     method,
+    signal,
     ...(body === undefined
       ? {}
       : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
@@ -54,14 +56,6 @@ async function request<T>(
   const result = (await response.json()) as { success: boolean; message?: string; data: T };
   if (!response.ok || !result.success) throw new Error(result.message || "请求失败");
   return result.data;
-}
-async function allPages<T>(url: string): Promise<T[]> {
-  const result: T[] = [];
-  for (let page = 1; ; page++) {
-    const data = await request<Page<T>>(`${url}?page=${page}&size=100`);
-    result.push(...data.records);
-    if (result.length >= data.total || !data.records.length) return result;
-  }
 }
 function toRecord(record: ServerRecord): ReceivingRecord {
   const sourceOrders = record.orders
@@ -150,12 +144,42 @@ function toRecord(record: ServerRecord): ReceivingRecord {
     orders,
   };
 }
-export async function loadWorkshop() {
-  const [orders, records] = await Promise.all([
-    allPages<Order>("/workshop/orders"),
-    allPages<ServerRecord>("/receiving-records"),
-  ]);
-  return { orders, records: records.map(toRecord) };
+export function fetchWorkshopOrders(
+  page: number,
+  keyword = "",
+  includeCartons = false,
+  signal?: AbortSignal,
+  orderId?: number,
+) {
+  const params = new URLSearchParams({
+    page: String(page),
+    size: "20",
+    keyword,
+    includeCartons: String(includeCartons),
+  });
+  if (orderId !== undefined) params.set("orderId", String(orderId));
+  return request<Page<Order>>(`/workshop/orders?${params}`, undefined, "GET", signal);
+}
+export async function fetchWorkshopRecords(page: number, orderId?: number, signal?: AbortSignal) {
+  const params = new URLSearchParams({ page: String(page), size: "20" });
+  if (orderId !== undefined) params.set("orderId", String(orderId));
+  const data = await request<Page<ServerRecord>>(
+    `/receiving-records?${params}`,
+    undefined,
+    "GET",
+    signal,
+  );
+  return { records: data.records.map(toRecord), total: data.total };
+}
+export async function fetchWorkshopRecord(id: string, signal?: AbortSignal) {
+  return toRecord(
+    await request<ServerRecord>(
+      `/receiving-records/${encodeURIComponent(id)}`,
+      undefined,
+      "GET",
+      signal,
+    ),
+  );
 }
 export async function submitReceipt(requestId: string, boxes: SessionBox[], operator: string) {
   return toRecord(

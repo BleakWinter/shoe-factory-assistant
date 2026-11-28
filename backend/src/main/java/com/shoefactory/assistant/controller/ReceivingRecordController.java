@@ -24,9 +24,11 @@ public class ReceivingRecordController {
     public ApiResponse<PageResponse<MobileOrder>> orders(
         @RequestParam(required = false) String keyword,
         @RequestParam(defaultValue = "1") int page,
-        @RequestParam(defaultValue = "100") int size
+        @RequestParam(defaultValue = "100") int size,
+        @RequestParam(defaultValue = "false") boolean includeCartons,
+        @RequestParam(required = false) Long orderId
     ) {
-        return ApiResponse.ok(service.mobileOrders(keyword, page, size));
+        return ApiResponse.ok(service.mobileOrders(keyword, page, size, includeCartons, orderId));
     }
 
     @PostMapping("/receiving-records")
@@ -41,9 +43,10 @@ public class ReceivingRecordController {
         @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
         @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
         @RequestParam(defaultValue = "1") int page,
-        @RequestParam(defaultValue = "20") int size
+        @RequestParam(defaultValue = "20") int size,
+        @RequestParam(required = false) Long orderId
     ) {
-        return ApiResponse.ok(service.list(keyword, status, startDate, endDate, page, size));
+        return ApiResponse.ok(service.list(keyword, status, startDate, endDate, page, size, orderId));
     }
 
     @GetMapping("/receiving-lines")

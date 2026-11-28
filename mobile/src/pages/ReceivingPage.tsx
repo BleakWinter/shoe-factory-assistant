@@ -1,13 +1,19 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Order, ReceivingRecord } from "../types";
 import { lineReceiveLabel, lineReceiving, orderStats, orderStatus, tagTone } from "../lib/orders";
 import { SearchIcon } from "../components/Icons";
+import { InfiniteScroll } from "../components/InfiniteScroll";
 import { Tag } from "../components/Tag";
 
 interface ReceivingPageProps {
   orders: Order[];
   records: ReceivingRecord[];
   query: string;
+  loading?: boolean;
+  hasMore: boolean;
+  error: string;
+  onLoadMore: () => void;
+  onRetry: () => void;
   onQueryChange: (value: string) => void;
   onOpenReceive: (orderId: number, boxNo: string) => void;
 }
@@ -16,10 +22,17 @@ export function ReceivingPage({
   orders,
   records,
   query,
+  loading = false,
+  hasMore,
+  error,
+  onLoadMore,
+  onRetry,
   onQueryChange,
   onOpenReceive,
 }: ReceivingPageProps) {
   const keyword = query.trim().toLowerCase();
+  const [visibleBoxes, setVisibleBoxes] = useState(20);
+  useEffect(() => setVisibleBoxes(20), [keyword]);
 
   const result = useMemo(() => {
     if (!keyword) {
@@ -46,6 +59,19 @@ export function ReceivingPage({
     });
     return { orderMatches, boxMatches };
   }, [keyword, orders]);
+
+  const pager = (
+    <InfiniteScroll
+      hasMore={hasMore || visibleBoxes < result.boxMatches.length}
+      loading={loading}
+      error={error}
+      onLoad={() => {
+        if (visibleBoxes < result.boxMatches.length) setVisibleBoxes((count) => count + 20);
+        else onLoadMore();
+      }}
+      onRetry={onRetry}
+    />
+  );
 
   if (!keyword) {
     return (
@@ -83,6 +109,7 @@ export function ReceivingPage({
           ))}
         </div>
         <div className="empty">输箱号或订单号开始收货</div>
+        {pager}
       </>
     );
   }
@@ -189,7 +216,7 @@ export function ReceivingPage({
             <strong>箱号结果</strong>
             <span>{result.boxMatches.length} 箱</span>
           </div>
-          {result.boxMatches.slice(0, 20).map(({ order, line, box }) => {
+          {result.boxMatches.slice(0, visibleBoxes).map(({ order, line, box }) => {
             const received = Boolean(box.receivedAt);
             const short = box.act < box.exp;
             const statusText = received ? (short ? "已收·未满" : "已收") : short ? "未满" : "未收";
@@ -229,11 +256,17 @@ export function ReceivingPage({
         </>
       ) : result.orderMatches.length === 0 ? (
         <div className="empty">
-          没有找到「{query}」
-          <br />
-          箱号可能重复，试试带上订单号
+          {loading ? (
+            "正在查找订单和箱号…"
+          ) : (
+            <>
+              没有找到「{query}」<br />
+              箱号可能重复，试试带上订单号
+            </>
+          )}
         </div>
       ) : null}
+      {pager}
     </>
   );
 }

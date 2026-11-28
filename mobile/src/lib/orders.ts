@@ -94,8 +94,10 @@ export function orderStatus(order: Order, records: ReceivingRecord[]) {
   if (order.lines.length && order.lines.every((line) => line.shipped)) return "已开单";
   if (order.lines.some((line) => line.shipped)) return "部分开单";
   const stats = orderStats(order);
+  const hasLineStatus = order.lines.every((line) => line.shipped !== undefined);
   if (stats.totalBoxes === 0) return "待装箱单";
   if (
+    !hasLineStatus &&
     records.some(
       (record) => record.status !== "已取消" && record.shippedOrderIds?.includes(order.id),
     )
@@ -110,7 +112,10 @@ export function orderStatus(order: Order, records: ReceivingRecord[]) {
       record.status !== "已取消" &&
       record.orders.some((recordOrder) => recordOrder.id === order.id),
   );
-  if (hasRecord) {
+  const hasSubmittedReceipt = order.lines.some((line) =>
+    line.boxes.some((box) => box.receivedAt && box.receivedAt !== "本次待提交"),
+  );
+  if (hasSubmittedReceipt || (!hasLineStatus && hasRecord)) {
     return "待开单";
   }
   if (stats.shortBoxes > 0) {

@@ -107,9 +107,16 @@ public class ReceivingRecordService {
     }
 
     private LinkedHashMap<String, Expected> expected(long orderId) {
-        var lines = orderDetails(orderId);
+        return expected(orderId, orderDetails(orderId), orderPacking(orderId));
+    }
+
+    private LinkedHashMap<String, Expected> expected(
+        long orderId,
+        List<OrderRecordDetail> lines,
+        List<OrderPackingDetail> packingRows
+    ) {
         var result = new LinkedHashMap<String, Expected>();
-        for (var pack : orderPacking(orderId)) {
+        for (var pack : packingRows) {
             var matches = lines
                 .stream()
                 .filter(d -> PackingDetailMatchUtil.isMatchingPackingDetail(d, pack))
@@ -157,7 +164,9 @@ public class ReceivingRecordService {
             int width = start.group(2).length();
             for (long n = from; n <= to; n++) {
                 String no =
-                    start.group(1) + String.format(Locale.ROOT, "%0" + width + "d", n) + start.group(3);
+                    start.group(1) +
+                    String.format(Locale.ROOT, "%0" + width + "d", n) +
+                    start.group(3);
                 if (
                     result.putIfAbsent(
                         key(no),
@@ -615,18 +624,78 @@ public class ReceivingRecordService {
         int page,
         int size
     ) {
+        return list(keyword, status, start, end, page, size, null);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageResponse<Record> list(
+        String keyword,
+        String status,
+        LocalDate start,
+        LocalDate end,
+        int page,
+        int size,
+        Long orderId
+    ) {
         if (start != null && end != null && start.isAfter(end)) throw new BusinessException(
             "开始日期不能晚于结束日期"
         );
+        var params = new HashMap<String, Object>();
+        String where = " WHERE 1=1";
+        if (start != null) {
+            where += " AND r.finished_at>=:start";
+            params.put("start", start.atStartOfDay());
+        }
+        if (end != null) {
+            where += " AND r.finished_at<:end";
+            params.put("end", end.plusDays(1).atStartOfDay());
+        }
+        if (orderId != null) {
+            where +=
+                " AND EXISTS(SELECT 1 FROM receiving_record_box b WHERE b.record_id=r.id AND b.order_id=:orderId AND b.received=1)";
+            params.put("orderId", orderId);
+        }
         String q = clean(keyword).toLowerCase(Locale.ROOT);
-        var records = db
+        if (q.isEmpty() && clean(status).isEmpty()) {
+            page = Math.max(1, page);
+            size = Math.max(1, Math.min(100, size));
+            long total = namedDb.queryForObject(
+                "SELECT COUNT(*) FROM receiving_record r" + where,
+                params,
+                Long.class
+            );
+            var response = new PageResponse<Record>();
+            response.setPage(page);
+            response.setSize(size);
+            response.setTotal(total);
+            response.setRecords(List.of());
+            long offset = (long) (page - 1) * size;
+            if (offset >= total) return response;
+            params.put("limit", size);
+            params.put("offset", offset);
+            response.setRecords(
+                namedDb
+                    .queryForList(
+                        "SELECT r.id FROM receiving_record r" +
+                            where +
+                            " ORDER BY r.finished_at DESC,r.id DESC LIMIT :limit OFFSET :offset",
+                        params,
+                        Long.class
+                    )
+                    .stream()
+                    .map(this::get)
+                    .toList()
+            );
+            return response;
+        }
+        // Keep the existing live status/keyword behavior for the PC's legacy batch filters.
+        var records = namedDb
             .queryForList(
-                "SELECT id FROM receiving_record WHERE (? IS NULL OR finished_at>=?) AND (? IS NULL OR finished_at<?) ORDER BY finished_at DESC,id DESC",
-                Long.class,
-                start,
-                start == null ? null : start.atStartOfDay(),
-                end,
-                end == null ? null : end.plusDays(1).atStartOfDay()
+                "SELECT r.id FROM receiving_record r" +
+                    where +
+                    " ORDER BY r.finished_at DESC,r.id DESC",
+                params,
+                Long.class
             )
             .stream()
             .map(this::get)
@@ -662,7 +731,6 @@ public class ReceivingRecordService {
             .toList();
         return page(records, page, size);
     }
-
 
     private static String status(Record r) {
         if (r.cancelled()) return "已取消";
@@ -1212,36 +1280,187 @@ public class ReceivingRecordService {
         return ids.isEmpty() ? null : ids.get(0);
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageResponse<MobileOrder> mobileOrders(String keyword, int page, int size) {
-        var all = orders.selectList(
-            new LambdaQueryWrapper<OrderRecord>()
-                .eq(OrderRecord::getSourceType, 1)
-                .and(!clean(keyword).isEmpty(), w ->
-                    w
-                        .like(OrderRecord::getOrderNo, clean(keyword))
-                        .or()
-                        .like(OrderRecord::getCustomerName, clean(keyword))
-                )
-                .orderByDesc(OrderRecord::getCreatedAt)
-                .orderByDesc(OrderRecord::getId)
+        return mobileOrders(keyword, page, size, false, null);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageResponse<MobileOrder> mobileOrders(
+        String keyword,
+        int page,
+        int size,
+        boolean includeCartons,
+        Long orderId
+    ) {
+        page = Math.max(1, page);
+        size = Math.max(1, Math.min(100, size));
+        long offset = (long) (page - 1) * size;
+        var params = new HashMap<String, Object>();
+        String where = " WHERE source_type=1";
+        if (orderId != null) {
+            where += " AND id=:orderId";
+            params.put("orderId", orderId);
+        }
+        if (!clean(keyword).isEmpty()) {
+            String q = clean(keyword).toLowerCase(Locale.ROOT);
+            where +=
+                " AND (LOWER(COALESCE(order_no,'')) LIKE :keyword ESCAPE '!' OR LOWER(COALESCE(customer_name,'')) LIKE :keyword ESCAPE '!' " +
+                "OR EXISTS(SELECT 1 FROM order_record_detail search_detail WHERE search_detail.order_id=order_record.id AND LOWER(COALESCE(search_detail.development_no,'')) LIKE :keyword ESCAPE '!')";
+            if (includeCartons) {
+                var matching = cartonSearchOrders(q);
+                if (!matching.isEmpty()) {
+                    where += " OR id IN (:cartonOrders)";
+                    params.put("cartonOrders", matching);
+                }
+            }
+            where += ")";
+            params.put(
+                "keyword",
+                "%" + q.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+            );
+        }
+        long total = namedDb.queryForObject(
+            "SELECT COUNT(*) FROM order_record" + where,
+            params,
+            Long.class
         );
-        var raw = page(all, page, size);
         var result = new PageResponse<MobileOrder>();
-        result.setTotal(raw.getTotal());
-        result.setPage(raw.getPage());
-        result.setSize(raw.getSize());
-        result.setRecords(raw.getRecords().stream().map(this::mobileOrder).toList());
+        result.setTotal(total);
+        result.setPage(page);
+        result.setSize(size);
+        result.setRecords(List.of());
+        if (offset >= total) return result;
+        params.put("limit", size);
+        params.put("offset", offset);
+        var ids = namedDb.queryForList(
+            "SELECT id FROM order_record" +
+                where +
+                " ORDER BY created_at DESC,id DESC LIMIT :limit OFFSET :offset",
+            params,
+            Long.class
+        );
+        if (ids.isEmpty()) return result;
+        var pageOrders = orders
+            .selectBatchIds(ids)
+            .stream()
+            .collect(Collectors.toMap(OrderRecord::getId, o -> o));
+        var pageLines = details.selectList(
+            new LambdaQueryWrapper<OrderRecordDetail>()
+                .in(OrderRecordDetail::getOrderId, ids)
+                .orderByAsc(OrderRecordDetail::getId)
+        );
+        var linesByOrder = pageLines
+            .stream()
+            .collect(Collectors.groupingBy(OrderRecordDetail::getOrderId));
+        var packingByOrder = packing
+            .selectList(
+                new LambdaQueryWrapper<OrderPackingDetail>()
+                    .in(OrderPackingDetail::getOrderId, ids)
+                    .orderByAsc(OrderPackingDetail::getId)
+            )
+            .stream()
+            .collect(Collectors.groupingBy(OrderPackingDetail::getOrderId));
+        var receivedByOrder = namedDb
+            .queryForList(
+                "SELECT b.* FROM receiving_record_box b JOIN receiving_record r ON r.id=b.record_id " +
+                    "WHERE b.order_id IN (:ids) AND b.received=1 AND r.status<>'CANCELLED' ORDER BY b.id",
+                Map.of("ids", ids)
+            )
+            .stream()
+            .collect(Collectors.groupingBy(row -> ((Number) row.get("order_id")).longValue()));
+        var detailIds = pageLines.stream().map(OrderRecordDetail::getId).toList();
+        Set<Long> shippedIds = detailIds.isEmpty()
+            ? Set.of()
+            : new HashSet<>(
+                  namedDb.queryForList(
+                      "SELECT DISTINCT source_detail_id FROM shipping_note_task_item WHERE source_detail_id IN (:ids)",
+                      Map.of("ids", detailIds),
+                      Long.class
+                  )
+              );
+        var records = new ArrayList<MobileOrder>();
+        for (long id : ids) {
+            var order = pageOrders.get(id);
+            var lines = linesByOrder.getOrDefault(id, List.of());
+            Map<String, Expected> models;
+            Map<String, Received> stock;
+            String issue = null;
+            try {
+                models = expected(id, lines, packingByOrder.getOrDefault(id, List.of()));
+                stock = mobileStock(receivedByOrder.getOrDefault(id, List.of()));
+            } catch (BusinessException ex) {
+                // Invalid business data affects this order; SQL failures still propagate.
+                models = Map.of();
+                stock = Map.of();
+                issue = ex.getMessage();
+            }
+            records.add(mobileOrder(order, lines, models, stock, issue, shippedIds));
+        }
+        result.setRecords(records);
         return result;
     }
 
-    private MobileOrder mobileOrder(OrderRecord order) {
-        var lines = orderDetails(order.getId());
-        try {
-            return mobileOrder(order, lines, expected(order.getId()), received(order.getId()), null);
-        } catch (BusinessException ex) {
-            // Invalid business data belongs to this order; database failures must still propagate.
-            return mobileOrder(order, lines, Map.of(), Map.of(), ex.getMessage());
+    private Set<Long> cartonSearchOrders(String keyword) {
+        var result = new HashSet<Long>();
+        var rows = db.queryForList(
+            "SELECT p.order_id,p.carton_start,p.carton_end FROM order_packing_detail p JOIN order_record o ON o.id=p.order_id WHERE o.source_type=1"
+        );
+        for (var row : rows) {
+            long orderId = ((Number) row.get("order_id")).longValue();
+            if (result.contains(orderId)) continue;
+            String first = clean((String) row.get("carton_start")),
+                last = clean((String) row.get("carton_end"));
+            var start = CARTON.matcher(first);
+            var end = CARTON.matcher(last.isEmpty() ? first : last);
+            if (
+                !start.matches() ||
+                !end.matches() ||
+                !start.group(1).equalsIgnoreCase(end.group(1)) ||
+                !start.group(3).equalsIgnoreCase(end.group(3))
+            ) continue;
+            try {
+                long from = Long.parseLong(start.group(2)),
+                    to = Long.parseLong(end.group(2));
+                if (to < from || to - from >= 10000) continue;
+                for (long n = from; ; n++) {
+                    String digits = Long.toString(n);
+                    String carton =
+                        start.group(1) +
+                        "0".repeat(Math.max(0, start.group(2).length() - digits.length())) +
+                        digits +
+                        start.group(3);
+                    if (carton.toLowerCase(Locale.ROOT).contains(keyword)) {
+                        result.add(orderId);
+                        break;
+                    }
+                    if (n == to) break;
+                }
+            } catch (NumberFormatException ignored) {
+                /* Invalid packing is reported when its order is rendered. */
+            }
         }
+        return result;
+    }
+
+    private Map<String, Received> mobileStock(List<Map<String, Object>> rows) {
+        var result = new LinkedHashMap<String, Received>();
+        for (var row : rows) {
+            var packingId = (Number) row.get("packing_detail_id");
+            var item = new Received(
+                ((Number) row.get("id")).longValue(),
+                ((Number) row.get("record_id")).longValue(),
+                packingId == null ? 0 : packingId.longValue(),
+                ((Number) row.get("expected_pairs")).intValue(),
+                ((Number) row.get("actual_pairs")).intValue(),
+                (String) row.get("short_reason"),
+                Objects.requireNonNull(time(row.get("received_at")))
+            );
+            if (
+                result.putIfAbsent(key((String) row.get("carton_no")), item) != null
+            ) throw new BusinessException("同一箱存在重复收货数据，请先核对");
+        }
+        return result;
     }
 
     private MobileOrder mobileOrder(
@@ -1249,7 +1468,8 @@ public class ReceivingRecordService {
         List<OrderRecordDetail> lines,
         Map<String, Expected> expected,
         Map<String, Received> received,
-        String receivingError
+        String receivingError,
+        Set<Long> shippedIds
     ) {
         return new MobileOrder(
             order.getId(),
@@ -1286,7 +1506,7 @@ public class ReceivingRecordService {
                                 );
                             })
                             .toList(),
-                        detailHasShipping(detail.getId())
+                        shippedIds.contains(detail.getId())
                     )
                 )
                 .toList(),

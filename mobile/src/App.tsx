@@ -12,7 +12,16 @@ import type {
   View,
 } from "./types";
 import { findBox, findOrder, nowTime } from "./lib/orders";
-import { applySession, cancelReceipt, loadWorkshop, submitReceipt } from "./api/workshop";
+import {
+  applySession,
+  cancelReceipt,
+  fetchWorkshopOrders,
+  fetchWorkshopRecords,
+  fetchWorkshopRecord,
+  submitReceipt,
+} from "./api/workshop";
+import { InfiniteScroll } from "./components/InfiniteScroll";
+import { usePagedList } from "./hooks/usePagedList";
 import { PhoneShell } from "./components/PhoneShell";
 import { ReceiveSheet } from "./components/ReceiveSheet";
 import { RecordView } from "./components/RecordView";
@@ -69,29 +78,10 @@ export default function App() {
     }
   });
   const [loadError, setLoadError] = useState("");
-  const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const sessionRef = useRef(session);
   sessionRef.current = session;
-  const loadSequence = useRef(0);
-  const loadData = useCallback(async () => {
-    const sequence = ++loadSequence.current;
-    setLoading(true);
-    try {
-      const data = await loadWorkshop();
-      if (sequence !== loadSequence.current) return;
-      setOrders(applySession(data.orders, sessionRef.current));
-      setRecords(data.records);
-      setLoadError("");
-    } catch (error) {
-      if (sequence === loadSequence.current)
-        setLoadError(error instanceof Error ? error.message : "数据加载失败");
-    } finally {
-      if (sequence === loadSequence.current) setLoading(false);
-    }
-  }, []);
-
   const [tab, setTab] = useState<Tab>("orders");
   const [view, setView] = useState<View>({ kind: "list" });
   const [orderQuery, setOrderQuery] = useState("");
@@ -100,6 +90,102 @@ export default function App() {
   const [expandedLine, setExpandedLine] = useState<string | null>(null);
   const [recordSegment, setRecordSegment] = useState<RecordSegment>("records");
   const [receiveSheet, setReceiveSheet] = useState<ReceiveSheetState | null>(null);
+
+  const ordersActive =
+    view.kind === "list" &&
+    (tab === "orders" || tab === "receiving" || (tab === "records" && recordSegment === "owed"));
+  const query = tab === "orders" ? orderQuery : tab === "receiving" ? receiveQuery : "";
+  const includeCartons = tab === "receiving";
+  const acceptOrders = useCallback((loaded: Order[]) => {
+    const fresh = applySession(loaded, sessionRef.current);
+    setOrders((current) => {
+      const cache = new Map(current.map((order) => [order.id, order]));
+      for (const order of fresh) cache.set(order.id, order);
+      return [...cache.values()];
+    });
+  }, []);
+  const acceptRecords = useCallback((loaded: ReceivingRecord[]) => {
+    setRecords((current) => {
+      const cache = new Map(current.map((record) => [record.id, record]));
+      for (const record of loaded) cache.set(record.id, record);
+      return [...cache.values()];
+    });
+  }, []);
+  const fetchOrdersPage = useCallback(
+    (page: number, signal: AbortSignal) => fetchWorkshopOrders(page, query, includeCartons, signal),
+    [query, includeCartons],
+  );
+  const orderPager = usePagedList({
+    listKey: `${tab}:${query}`,
+    enabled: ordersActive,
+    fetchPage: fetchOrdersPage,
+    onPage: acceptOrders,
+    debounceMs: query ? 250 : 0,
+  });
+  const recordOrderId = view.kind === "orderDetail" ? view.orderId : undefined;
+  const needsRecords =
+    (tab === "records" && view.kind === "list" && recordSegment === "records") ||
+    (view.kind === "orderDetail" && detailSegment === "history");
+  const fetchRecordsPage = useCallback(
+    (page: number, signal: AbortSignal) => fetchWorkshopRecords(page, recordOrderId, signal),
+    [recordOrderId],
+  );
+  const recordPager = usePagedList({
+    listKey: `records:${recordOrderId ?? "all"}`,
+    enabled: needsRecords,
+    fetchPage: fetchRecordsPage,
+    onPage: acceptRecords,
+  });
+  const visibleOrders = orderPager.items.map(
+    (item) => orders.find((order) => order.id === item.id) ?? item,
+  );
+  const visibleRecords = recordPager.items.map(
+    (item) => records.find((record) => record.id === item.id) ?? item,
+  );
+  const loading = orderPager.loading;
+  const recordsLoading = recordPager.loading;
+  const detailAbort = useRef<AbortController>();
+  const loadData = useCallback(async () => {
+    detailAbort.current?.abort();
+    const controller = new AbortController();
+    detailAbort.current = controller;
+    try {
+      const jobs: Promise<unknown>[] = [];
+      if (ordersActive) jobs.push(orderPager.refresh());
+      if (needsRecords) jobs.push(recordPager.refresh());
+      if (view.kind === "orderDetail")
+        jobs.push(
+          fetchWorkshopOrders(1, "", false, controller.signal, view.orderId).then((data) => {
+            if (!controller.signal.aborted) acceptOrders(data.records);
+          }),
+        );
+      if (view.kind === "recordDetail" || view.kind === "receiveResult")
+        jobs.push(
+          fetchWorkshopRecord(view.recordId, controller.signal).then((record) => {
+            if (!controller.signal.aborted) acceptRecords([record]);
+          }),
+        );
+      if (!jobs.length)
+        jobs.push(
+          fetchWorkshopOrders(1, "", false, controller.signal).then((data) => {
+            if (!controller.signal.aborted) acceptOrders(data.records);
+          }),
+        );
+      await Promise.all(jobs);
+      if (!controller.signal.aborted) setLoadError("");
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setLoadError(error instanceof Error ? error.message : "加载失败");
+    }
+  }, [
+    ordersActive,
+    needsRecords,
+    orderPager.refresh,
+    recordPager.refresh,
+    view,
+    acceptOrders,
+    acceptRecords,
+  ]);
 
   const [toast, setToast] = useState("");
   const toastTimer = useRef<number | undefined>(undefined);
@@ -113,9 +199,7 @@ export default function App() {
       setLoadError("本机无法保存收货草稿，请在关闭页面前完成提交");
     }
   }, [session, requestId]);
-  useEffect(() => {
-    void loadData();
-  }, [tab, loadData]);
+  useEffect(() => () => detailAbort.current?.abort(), []);
   useEffect(() => {
     const refresh = () => {
       if (!submittingRef.current) void loadData();
@@ -153,8 +237,8 @@ export default function App() {
     if (view.kind === "receiveResult") {
       return `result-${view.recordId}`;
     }
-    return `tab-${tab}`;
-  }, [tab, view]);
+    return `tab-${tab}-${tab === "orders" ? orderQuery : tab === "receiving" ? receiveQuery : recordSegment}`;
+  }, [tab, view, orderQuery, receiveQuery, recordSegment]);
 
   const switchTab = (next: Tab) => {
     setTab(next);
@@ -388,9 +472,10 @@ export default function App() {
     page = currentOrder ? (
       <OrderDetailPage
         order={currentOrder}
-        records={records}
+        records={visibleRecords}
         segment={detailSegment}
         expandedLine={expandedLine}
+        recordsLoading={recordsLoading}
         onSegmentChange={setDetailSegment}
         onToggleLine={(lineId) =>
           setExpandedLine((current) => (current === lineId ? null : lineId))
@@ -415,9 +500,10 @@ export default function App() {
   } else if (tab === "orders") {
     page = (
       <OrdersPage
-        orders={orders}
+        orders={visibleOrders}
         records={records}
         query={orderQuery}
+        loading={loading}
         onQueryChange={setOrderQuery}
         onOpenOrder={openOrder}
       />
@@ -425,19 +511,27 @@ export default function App() {
   } else if (tab === "receiving") {
     page = (
       <ReceivingPage
-        orders={orders}
+        orders={visibleOrders}
         records={records}
         query={receiveQuery}
+        loading={loading}
         onQueryChange={setReceiveQuery}
         onOpenReceive={openReceiveSheet}
+        hasMore={orderPager.hasMore}
+        error={orderPager.error}
+        onLoadMore={orderPager.loadNext}
+        onRetry={orderPager.retry}
       />
     );
   } else if (tab === "records") {
     page = (
       <RecordsPage
-        orders={orders}
-        records={records}
+        orders={visibleOrders}
+        records={visibleRecords}
         segment={recordSegment}
+        loading={recordsLoading}
+        ordersLoading={orderPager.loading || orderPager.hasMore}
+        recordsTotal={recordPager.loaded ? recordPager.total : undefined}
         onSegmentChange={setRecordSegment}
         onOpenRecord={openRecord}
         onGoReceiveOrder={(orderNo) => goReceiving(orderNo)}
@@ -518,6 +612,8 @@ export default function App() {
       />
     ) : null;
 
+  const visibleError = loadError;
+
   return (
     <PhoneShell
       title={title}
@@ -528,23 +624,39 @@ export default function App() {
       toast={toast}
       scrollKey={scrollKey}
     >
-      {loadError ? (
+      {visibleError ? (
         <div className="card">
           <div role="alert" className="meta red">
-            {loadError}
+            {visibleError}
           </div>
           <button className="btn sm" onClick={() => void loadData()}>
             重新加载
           </button>
         </div>
       ) : null}
-      {loading && !orders.length ? (
-        <div className="empty" role="status">
-          正在加载订单…
-        </div>
-      ) : (
-        page
-      )}
+      {
+        <>
+          {page}
+          {ordersActive && tab !== "receiving" ? (
+            <InfiniteScroll
+              hasMore={orderPager.hasMore}
+              loading={orderPager.loading}
+              error={orderPager.error}
+              onLoad={orderPager.loadNext}
+              onRetry={orderPager.retry}
+            />
+          ) : null}
+          {needsRecords ? (
+            <InfiniteScroll
+              hasMore={recordPager.hasMore}
+              loading={recordPager.loading}
+              error={recordPager.error}
+              onLoad={recordPager.loadNext}
+              onRetry={recordPager.retry}
+            />
+          ) : null}
+        </>
+      }
     </PhoneShell>
   );
 }

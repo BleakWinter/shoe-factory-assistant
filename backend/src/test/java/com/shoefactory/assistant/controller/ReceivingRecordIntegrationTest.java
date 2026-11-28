@@ -1223,9 +1223,187 @@ class ReceivingRecordIntegrationTest {
             assertThat(ledgerStatementCount() - before)
                 .as("unmatched keyword must stop after counting")
                 .isLessThanOrEqualTo(4);
+            before = ledgerStatementCount();
+            var mobile = receiving.mobileOrders(null, 1, 20);
+            assertThat(ledgerStatementCount() - before)
+                .as("mobile order page must batch related data")
+                .isLessThanOrEqualTo(12);
+            assertThat(mobile.getTotal()).isEqualTo(historySize + 4);
+            assertThat(mobile.getRecords()).hasSize(20);
+            assertThat(mobile.getRecords()).allMatch(
+                o -> o.receivingError() == null && o.lines().get(0).shipped()
+            );
+            before = ledgerStatementCount();
+            assertThat(receiving.mobileOrders(null, 1, 100).getRecords()).hasSize(100);
+            assertThat(ledgerStatementCount() - before)
+                .as("larger mobile pages must not add per-order SQL")
+                .isLessThanOrEqualTo(12);
+            before = ledgerStatementCount();
+            assertThat(receiving.mobileOrders("no-such-order", 1, 20).getTotal()).isZero();
+            assertThat(ledgerStatementCount() - before).isLessThanOrEqualTo(4);
         } finally {
             db.execute("SET QUERY_STATISTICS FALSE");
         }
+    }
+
+    @Test
+    void mobileBatchKeepsDuplicateStockAndPackingErrorsWithinTheirOrder() throws Exception {
+        long first = postJson(
+            "/api/receiving-records",
+            receipt("mobile-stock-first", List.of(box(1, "001", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        long second = postJson(
+            "/api/receiving-records",
+            receipt("mobile-stock-second", List.of(box(3, "001", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        db.update(
+            "INSERT INTO receiving_record_box(record_id,order_id,order_detail_id,packing_detail_id,order_no,development_no,carton_no,expected_pairs,actual_pairs,received,received_at) " +
+                "SELECT ?,order_id,order_detail_id,packing_detail_id,order_no,development_no,carton_no,expected_pairs,actual_pairs,received,received_at FROM receiving_record_box WHERE record_id=? AND received=1",
+            second,
+            first
+        );
+        var records = receiving.mobileOrders(null, 1, 20).getRecords();
+        var bad = records
+            .stream()
+            .filter(o -> o.id() == 1)
+            .findFirst()
+            .orElseThrow();
+        assertThat(bad.receivingError()).contains("重复收货");
+        assertThat(bad.lines()).allMatch(l -> l.boxes().isEmpty());
+        var healthy = records
+            .stream()
+            .filter(o -> o.id() == 3)
+            .findFirst()
+            .orElseThrow();
+        assertThat(healthy.receivingError()).isNull();
+        assertThat(healthy.lines().get(0).boxes().get(0).receivedAt()).isNotBlank();
+        assertThat(
+            records
+                .stream()
+                .filter(o -> o.id() == 4)
+                .findFirst()
+                .orElseThrow()
+                .receivingError()
+        ).contains("34600");
+        assertThat(receiving.mobileOrders(null, 0, 0).getSize()).isEqualTo(1);
+        assertThat(receiving.mobileOrders(null, Integer.MAX_VALUE, 1000).getRecords()).isEmpty();
+        assertThat(receiving.mobileOrders(null, 1, 1000).getSize()).isEqualTo(100);
+    }
+
+    @Test
+    void mobileSearchFindsUnloadedStylesAndCartonsInsidePrefixedRanges() {
+        db.update(
+            "UPDATE order_record_detail SET development_no=?,carton_start='A-004-Z',carton_end='A-014-Z',carton_count=11,quantity=110 WHERE id=21",
+            "Only_%! O'Reilly"
+        );
+        db.update(
+            "UPDATE order_packing_detail SET company_style_no=?,carton_start='A-004-Z',carton_end='A-014-Z',carton_count=11,total_pairs=110 WHERE id=121",
+            "Only_%! O'Reilly"
+        );
+        assertThat(receiving.mobileOrders(null, 1, 1).getRecords())
+            .extracting(MobileOrder::id)
+            .doesNotContain(2L);
+        for (String keyword : List.of("only", "%", "_", "!", "o'reilly"))
+            assertThat(receiving.mobileOrders(keyword, 1, 20).getRecords())
+                .extracting(MobileOrder::id)
+                .containsExactly(2L);
+        assertThat(receiving.mobileOrders("009", 1, 20).getTotal()).isZero();
+        for (String keyword : List.of("009", "A-009-Z", "9")) {
+            var result = receiving.mobileOrders(keyword, 1, 20, true, null);
+            assertThat(result.getRecords()).extracting(MobileOrder::id).containsExactly(2L);
+            assertThat(result.getRecords().get(0).lines().get(0).boxes())
+                .extracting(MobileBox::no)
+                .contains("A-009-Z");
+        }
+        assertThat(receiving.mobileOrders(null, 1, 20, false, 2L).getRecords())
+            .extracting(MobileOrder::id)
+            .containsExactly(2L);
+    }
+
+    @Test
+    void receiptHistoryPaginationAndOrderScopeKeepCancelledHistory() throws Exception {
+        long first = postJson(
+            "/api/receiving-records",
+            receipt("history-page-first", List.of(box(1, "001", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        long second = postJson(
+            "/api/receiving-records",
+            receipt("history-page-second", List.of(box(3, "001", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        long third = postJson(
+            "/api/receiving-records",
+            receipt("history-page-third", List.of(box(1, "002", 10, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        db.update(
+            "UPDATE receiving_record SET finished_at='2026-01-01 00:00:00' WHERE id=?",
+            first
+        );
+        db.update(
+            "UPDATE receiving_record SET finished_at='2026-02-01 00:00:00' WHERE id=?",
+            second
+        );
+        db.update(
+            "UPDATE receiving_record SET finished_at='2026-03-01 00:00:00' WHERE id=?",
+            third
+        );
+        var page = receiving.list(null, null, null, null, 1, 1);
+        assertThat(page.getTotal()).isEqualTo(3);
+        assertThat(page.getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(third);
+        assertThat(receiving.list(null, null, null, null, 2, 1).getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(second);
+        assertThat(receiving.list(null, null, null, null, 1, 20, 1L).getTotal()).isEqualTo(2);
+        assertThat(receiving.list(null, null, null, null, 1, 20, 2L).getTotal()).isZero();
+        assertThat(receiving.list(null, null, null, null, 1, 20, 3L).getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(second);
+        receiving.cancel(first);
+        assertThat(receiving.list(null, null, null, null, 1, 20, 1L).getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(third, first);
+        assertThat(
+            receiving.list(null, null, null, null, 1, 20, 1L).getRecords().get(1).cancelled()
+        ).isTrue();
+        mvc.perform(get("/api/receiving-records?orderId=3&page=1&size=1")).andExpect(
+            status().isOk()
+        );
+    }
+
+    @Test
+    void receiptListDoesNotEnrichInvalidRecordsOutsideTheRequestedPage() throws Exception {
+        db.update("UPDATE order_packing_detail SET company_style_no='C300-05' WHERE id=141");
+        long old = postJson(
+            "/api/receiving-records",
+            receipt("old-invalid-history", List.of(box(4, "34600", 8, ""))),
+            200
+        )
+            .path("id")
+            .asLong();
+        db.update("UPDATE receiving_record SET finished_at='2000-01-01 00:00:00' WHERE id=?", old);
+        db.update("UPDATE order_packing_detail SET company_style_no='WRONG' WHERE id=141");
+        long current = fullReceipt();
+        var page = receiving.list(null, null, null, null, 1, 1);
+        assertThat(page.getTotal()).isEqualTo(2);
+        assertThat(page.getRecords())
+            .extracting(r -> r.id())
+            .containsExactly(current);
     }
 
     @Test

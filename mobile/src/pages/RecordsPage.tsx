@@ -7,6 +7,9 @@ interface RecordsPageProps {
   orders: Order[];
   records: ReceivingRecord[];
   segment: RecordSegment;
+  loading?: boolean;
+  ordersLoading?: boolean;
+  recordsTotal?: number;
   onSegmentChange: (segment: RecordSegment) => void;
   onOpenRecord: (recordId: string) => void;
   onGoReceiveOrder: (orderNo: string) => void;
@@ -16,6 +19,9 @@ export function RecordsPage({
   orders,
   records,
   segment,
+  loading = false,
+  ordersLoading = false,
+  recordsTotal,
   onSegmentChange,
   onOpenRecord,
   onGoReceiveOrder,
@@ -41,23 +47,29 @@ export function RecordsPage({
           className={segment === "records" ? "on" : ""}
           onClick={() => onSegmentChange("records")}
         >
-          收货记录 {records.length}
+          收货记录 {recordsTotal ?? ""}
         </button>
         <button
           type="button"
           className={segment === "owed" ? "on" : ""}
           onClick={() => onSegmentChange("owed")}
         >
-          欠箱 {owed.length}
+          欠箱 {ordersLoading ? "" : owed.length}
         </button>
       </div>
 
       {segment === "records" ? (
         records.length === 0 ? (
           <div className="empty">
-            还没有收货记录
-            <br />
-            收货结束后，这一批货自动生成一张记录
+            {loading ? (
+              "正在加载收货记录…"
+            ) : (
+              <>
+                还没有收货记录
+                <br />
+                收货结束后，这一批货自动生成一张记录
+              </>
+            )}
           </div>
         ) : (
           records.map((record) => {
@@ -122,15 +134,11 @@ export function RecordsPage({
           })
         )
       ) : owed.length === 0 ? (
-        <div className="empty">没有欠箱</div>
+        <div className="empty">{ordersLoading ? "正在查找欠箱…" : "没有欠箱"}</div>
       ) : (
         owed.map(({ order, line, receiving }) => {
-          const missing = line.boxes
-            .filter((box) => !box.receivedAt)
-            .map((box) => box.no);
-          const shorts = line.boxes.filter(
-            (box) => box.receivedAt && box.act < box.exp,
-          );
+          const missing = line.boxes.filter((box) => !box.receivedAt).map((box) => box.no);
+          const shorts = line.boxes.filter((box) => box.receivedAt && box.act < box.exp);
           return (
             <div className="card" key={`${order.id}-${line.id}`}>
               <div className="row">
@@ -148,15 +156,15 @@ export function RecordsPage({
                 <span className="meta">{order.customer}</span>
               </div>
               {missing.length > 0 ? (
-                <div className="meta small red owed-missing">
-                  未收整箱：{missing.join("、")}
-                </div>
+                <div className="meta small red owed-missing">未收整箱：{missing.join("、")}</div>
               ) : null}
               {shorts.length > 0 ? (
                 <div className="meta small red owed-missing">
                   未满：
                   {shorts
-                    .map((box) => `${box.no} · ${box.exp - box.act} 双 · ${box.reason || "未填原因"}`)
+                    .map(
+                      (box) => `${box.no} · ${box.exp - box.act} 双 · ${box.reason || "未填原因"}`,
+                    )
                     .join("；")}
                 </div>
               ) : null}
