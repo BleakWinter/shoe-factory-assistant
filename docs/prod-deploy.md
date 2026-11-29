@@ -147,6 +147,8 @@ systemctl enable --now shoe-factory-data-service-release.path
 
 homeserver 的预警配置在 `shoe-factory-prod` 命名空间的 `shoe-factory-backend.yml` 中，Group 为 `SHOE_FACTORY`。`app.delivery-report.enabled` 控制预警功能，`app.delivery-report.cron` 设为 `"0 30 8 * * *"` 时每天北京时间 08:30 自动发送，设为 `"-"` 时暂停定时发送。容器环境文件中的 `APP_DELIVERY_REPORT_ENABLED` 和 `APP_DELIVERY_REPORT_CRON` 应移除，首次迁移后重新创建容器。当前关闭 Nacos 动态刷新，后续修改配置并发布后重启后端生效。
 
+邮件提交前的 SMTP 连接失败最多尝试 3 次，重试间隔由 `app.delivery-report.retry-delay-ms` 控制，默认 30000 毫秒。重试期间当天发送记录保持 `SENDING`，避免并发重复发送；连接连续失败后记录为 `FAILED`，可再次手动触发。提交过程中的超时等不确定结果仍记录为 `UNKNOWN`，需先核对收件箱，避免重复投递。认证失败记录为 `FAILED`，修正邮箱配置后再触发。
+
 ## 多客户功能升级
 
 部署多客户手工录单版本前，必须先备份目标业务数据库并执行 `sql/add_multi_customer_ledger.sql`，再部署后端与前端。数据库迁移需要手动执行。新库先执行 `sql/print_table.sql`，再执行升级脚本。操作和数据口径见 [多客户录单与对账](多客户录单与对账.md)。
