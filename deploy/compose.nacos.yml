@@ -4,7 +4,7 @@ services:
   nacos:
     image: ${NACOS_IMAGE:-nacos/nacos-server:v3.3.0}
     restart: unless-stopped
-    mem_limit: 896m
+    mem_limit: 1536m
     env_file: ${NACOS_SERVER_ENV_FILE:?Set NACOS_SERVER_ENV_FILE to the Nacos server environment file}
     environment:
       MODE: standalone
@@ -13,9 +13,10 @@ services:
       NACOS_AUTH_ADMIN_ENABLE: "true"
       NACOS_AUTH_CONSOLE_ENABLE: "true"
       NACOS_CONSOLE_CONTEXTPATH: /nacos
-      JVM_XMS: 256m
-      JVM_XMX: 384m
-      JVM_XMN: 128m
+      JVM_XMS: 512m
+      JVM_XMX: 512m
+      JVM_XMN: ""
+      JAVA_OPT_EXT: "-XX:MaxDirectMemorySize=256m -XX:MaxMetaspaceSize=320m"
     volumes:
       - data:/home/nacos/data
     logging:
