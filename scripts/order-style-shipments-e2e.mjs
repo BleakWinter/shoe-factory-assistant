@@ -22,6 +22,8 @@ const keys = [
 const styles = keys.map((key, index) => ({
   key,
   developmentNo: key,
+  upperMaterials: index === 0 ? ["羊皮", "绒面羊皮"] : [],
+  liningMaterials: index === 0 ? ["猪皮里\n羊皮垫脚"] : [],
   quantity: index === 2 ? 32 : 16,
   shippedQuantity: index < 2 ? 0 : 16,
   unshippedQuantity: index < 3 ? 16 : 0,
@@ -145,6 +147,11 @@ try {
   await page.goto(origin + listPath);
   await styleRow(0).waitFor();
   assert.equal(requests.length, 0, "do not fetch shipments per style while loading the list");
+  assert.equal(await page.getByRole("columnheader", { name: "面料", exact: true }).count(), 1);
+  assert.equal(await page.getByRole("columnheader", { name: "里料/垫脚", exact: true }).count(), 1);
+  assert.ok((await styleRow(0).innerText()).includes("绒面羊皮"));
+  assert.ok((await styleRow(0).innerText()).includes("猪皮里\n羊皮垫脚"));
+  assert.equal(await styleRow(1).getByRole("cell", { name: "—", exact: true }).count(), 2);
   assert.equal(await page.getByRole("columnheader", { name: "相关单据", exact: true }).count(), 1);
   assert.equal(
     await styleRow(0).getByRole("button", { name: /查看出货单/ }).isDisabled(),
@@ -156,12 +163,22 @@ try {
   );
   assert.equal(
     await page.locator(".ant-table-content").evaluate((el) => el.scrollWidth > el.clientWidth + 1),
-    false,
+    true,
   );
   await page.screenshot({
     path: process.env.STYLE_SCREENSHOT || "/private/tmp/shoe-style-shipments-list.png",
     fullPage: true, animations: "disabled",
   });
+  await page.getByRole("button", { name: /显示列/ }).click();
+  await page.getByRole("checkbox", { name: "面料", exact: true }).uncheck();
+  await page.getByRole("checkbox", { name: "里料/垫脚", exact: true }).uncheck();
+  await page.getByRole("heading", { name: "款号列表", exact: true }).click();
+  assert.equal(await page.getByRole("columnheader", { name: "面料", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("columnheader", { name: "里料/垫脚", exact: true }).count(), 0);
+  assert.equal(
+    await page.locator(".ant-table-content").evaluate((el) => el.scrollWidth > el.clientWidth + 1),
+    false,
+  );
   await styleRow(2).getByRole("button", { name: /查看出货单/ }).click();
   await drawer.getByText("共 2 张出货单", { exact: true }).waitFor();
   assert.equal(await drawer.locator(".ant-list-item").count(), 2);
@@ -232,7 +249,7 @@ try {
   assert.deepEqual(writes, [], "viewing shipments must never create, edit or mark printing");
   assert.deepEqual(errors, []);
   console.log(
-    "PASS related-document layout, no eager requests, current scope, exact selected preview, full shipment contents, filter/page return, original order link, close/response isolation, retry, server pagination, empty/manual history and packing guards; no writes",
+    "PASS material columns, multiline and empty values, column visibility, related-document layout, no eager requests, current scope, exact selected preview, full shipment contents, filter/page return, original order link, close/response isolation, retry, server pagination, empty/manual history and packing guards; no writes",
   );
 } finally {
   release();

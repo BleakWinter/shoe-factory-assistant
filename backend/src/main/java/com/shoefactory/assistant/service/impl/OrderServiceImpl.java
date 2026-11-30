@@ -390,7 +390,8 @@ public class OrderServiceImpl implements OrderService {
                     }
                     rows.add(new OrderStyleResponse("DETAIL:" + detail.getId(), order, detail.getId(),
                             partNo, detail.getLineNo() != null ? detail.getLineNo() : detail.getRowIndex(),
-                            style, imageUrl, quantity, shipped, remaining, detail.getCartonCount(), rowStatus,
+                            style, imageUrl, detail.getUpperMaterial(), detail.getLiningMaterial(),
+                            quantity, shipped, remaining, detail.getCartonCount(), rowStatus,
                             !sizeQuantities.isEmpty(), sizeQuantities, sizeQuantitiesError));
                 }
             }
@@ -413,6 +414,10 @@ public class OrderServiceImpl implements OrderService {
             List<OrderStyleResponse> entries = entry.getValue();
             return new OrderStyleSummaryResponse(entry.getKey(), entries.get(0).developmentNo(),
                     entries.stream().map(OrderStyleResponse::imageUrl).filter(this::hasText).findFirst().orElse(null),
+                    entries.stream().map(OrderStyleResponse::upperMaterial).filter(this::hasText)
+                            .map(String::trim).distinct().toList(),
+                    entries.stream().map(OrderStyleResponse::liningMaterial).filter(this::hasText)
+                            .map(String::trim).distinct().toList(),
                     entries.stream().mapToInt(row -> nullToZero(row.quantity())).sum(),
                     entries.stream().mapToInt(row -> nullToZero(row.shippedQuantity())).sum(),
                     entries.stream().mapToInt(row -> nullToZero(row.unshippedQuantity())).sum(),

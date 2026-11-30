@@ -104,6 +104,10 @@ export default function OrderStyleOrdersPage() {
             : !row.hasSizeQuantities && <Typography.Text type="secondary">暂无尺码</Typography.Text>}
         </div>,
       },
+      { title: "面料", dataIndex: "upperMaterial", width: 260,
+        render: (value?: string | null) => <div className="order-style-materials">{formatEmpty(value)}</div> },
+      { title: "里料/垫脚", dataIndex: "liningMaterial", width: 220,
+        render: (value?: string | null) => <div className="order-style-materials">{formatEmpty(value)}</div> },
       ...sizeHeaders,
       ...(!sizeColumns?.length ? [{ title: "尺码数量（双）", key: "emptySizes", width: 160,
         render: () => <Typography.Text type="secondary">暂无尺码</Typography.Text> }] : []),

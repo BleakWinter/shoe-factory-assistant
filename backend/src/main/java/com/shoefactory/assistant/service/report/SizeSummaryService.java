@@ -51,7 +51,7 @@ public class SizeSummaryService {
         if (selected.stream().anyMatch(row -> !byOrder.containsKey(row.getOrderId())))
             throw new BusinessException("订单信息不完整，请刷新后重试");
 
-        Map<String, Bucket> buckets = new LinkedHashMap<>();
+        Map<BucketKey, Bucket> buckets = new LinkedHashMap<>();
         Set<String> orderKeys = new HashSet<>();
         Set<String> customerStyles = new TreeSet<>();
         Set<String> colors = new TreeSet<>();
@@ -63,6 +63,8 @@ public class SizeSummaryService {
             Map<String, Integer> sizes = OrderSizeQuantities.totalPairs(detail, orderNo(order));
             int quantity = LedgerDataService.quantity(detail);
             String orderKey = order.getCustomerId() + ":" + orderNo(order).toUpperCase(Locale.ROOT);
+            String upperMaterial = material(detail.getUpperMaterial());
+            String liningMaterial = material(detail.getLiningMaterial());
             orderKeys.add(orderKey);
             if (hasText(detail.getCustomerStyleNo())) customerStyles.add(detail.getCustomerStyleNo().trim());
             if (hasText(detail.getEnglishColor())) colors.add(detail.getEnglishColor().trim());
@@ -71,8 +73,8 @@ public class SizeSummaryService {
                 boolean paired = original.contains("/");
                 String type = paired ? "双码" : "单码";
                 String columnKey = OrderSizeQuantities.columnKey(original);
-                Bucket bucket = buckets.computeIfAbsent(orderKey + ":" + type,
-                        ignored -> new Bucket(orderNo(order), order.getCustomerName(), type));
+                Bucket bucket = buckets.computeIfAbsent(new BucketKey(orderKey, type, upperMaterial, liningMaterial),
+                        ignored -> new Bucket(orderNo(order), order.getCustomerName(), type, upperMaterial, liningMaterial));
                 bucket.sizes.merge(columnKey, entry.getValue(), Math::addExact);
             }
             total = Math.addExact(total, quantity);
@@ -83,7 +85,8 @@ public class SizeSummaryService {
                 .map(bucket -> {
                     bucket.sizes.forEach((key, value) -> totals.merge(key, value, Math::addExact));
                     int quantity = bucket.sizes.values().stream().mapToInt(Integer::intValue).sum();
-                    return new SizeSummaryReport.Row(bucket.orderNo, bucket.customerName, bucket.type, bucket.sizes, quantity);
+                    return new SizeSummaryReport.Row(bucket.orderNo, bucket.customerName, bucket.type,
+                            bucket.upperMaterial, bucket.liningMaterial, bucket.sizes, quantity);
                 }).toList();
         if (totals.values().stream().mapToLong(Integer::longValue).sum() != total)
             throw new BusinessException("尺码汇总校验失败，请先核对原始订单");
@@ -103,13 +106,20 @@ public class SizeSummaryService {
 
     private boolean hasText(String value) { return value != null && !value.isBlank(); }
 
+    private String material(String value) { return value == null ? "" : value.trim(); }
+
+    private record BucketKey(String orderKey, String sizeType, String upperMaterial, String liningMaterial) {}
+
     private static class Bucket {
         final String orderNo;
         final String customerName;
         final String type;
+        final String upperMaterial;
+        final String liningMaterial;
         final Map<String, Integer> sizes = new LinkedHashMap<>();
-        Bucket(String orderNo, String customerName, String type) {
+        Bucket(String orderNo, String customerName, String type, String upperMaterial, String liningMaterial) {
             this.orderNo = orderNo; this.customerName = customerName; this.type = type;
+            this.upperMaterial = upperMaterial; this.liningMaterial = liningMaterial;
         }
     }
 }

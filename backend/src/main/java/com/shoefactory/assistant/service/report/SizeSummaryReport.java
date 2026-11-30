@@ -18,5 +18,6 @@ public record SizeSummaryReport(
         int totalQuantity
 ) {
     public record Row(String orderNo, String customerName, String sizeType,
+                      String upperMaterial, String liningMaterial,
                       Map<String, Integer> sizeQuantities, int quantity) {}
 }

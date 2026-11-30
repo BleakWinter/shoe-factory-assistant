@@ -35,6 +35,8 @@ class SizeRow(BaseModel):
     order_no: Identifier = Field(alias="orderNo")
     customer_name: str | None = Field(default=None, alias="customerName", max_length=256)
     size_type: str = Field(alias="sizeType", pattern="^(单码|双码)$")
+    upper_material: str | None = Field(default=None, alias="upperMaterial")
+    lining_material: str | None = Field(default=None, alias="liningMaterial")
     size_quantities: dict[Identifier, Count] = Field(alias="sizeQuantities")
     quantity: Count
 
@@ -77,14 +79,21 @@ class SizeSummaryTooLarge(ValueError):
 def render_size_summary(report: SizeSummaryRenderRequest, fonts: DeliveryFonts) -> bytes:
     size_widths = [max(88, ceil(fonts.body.getlength(column.label) + 24),
                        ceil(fonts.body.getlength(column.double_label or "") + 24)) for column in report.columns]
-    widths = [230, 260, 110, *size_widths, 110]
+    widths = [230, 260, 300, 280, 110, *size_widths, 110]
+    size_start = 5
     edges = [MARGIN]
     for width in widths:
         edges.append(edges[-1] + width)
     width = edges[-1] + MARGIN + 1
     table_top = MARGIN
     order_lines = [wrap_cell(row.order_no, fonts.body, widths[0] - 24) for row in report.rows]
-    heights = [max(62, len(order) * LINE_HEIGHT + 14) for order in order_lines]
+    def material_lines(value: str | None, column: int) -> list[str]:
+        return [line for paragraph in ((value or "").strip().splitlines() or ["—"])
+                for line in wrap_cell(paragraph, fonts.body, widths[column] - 24)]
+    upper_lines = [material_lines(row.upper_material, 2) for row in report.rows]
+    lining_lines = [material_lines(row.lining_material, 3) for row in report.rows]
+    heights = [max(62, max(len(order), len(upper), len(lining)) * LINE_HEIGHT + 14)
+               for order, upper, lining in zip(order_lines, upper_lines, lining_lines)]
     style_lines = wrap_cell(report.development_no, fonts.body, widths[1] - 24)
     heights[-1] += max(0, len(style_lines) * LINE_HEIGHT + 16 - sum(heights))
     table_bottom = table_top + HEADER_HEIGHT + sum(heights)
@@ -97,10 +106,11 @@ def render_size_summary(report: SizeSummaryRenderRequest, fonts: DeliveryFonts) 
         draw = ImageDraw.Draw(image)
         header_bottom = table_top + HEADER_HEIGHT
         draw.rectangle((edges[0], table_top, edges[-1], header_bottom), fill=BLUE)
-        for column, label in [(0, "订单号"), (1, "款号"), (2, "单/双码"), (len(widths) - 1, "合计")]:
+        for column, label in [(0, "订单号"), (1, "款号"), (2, "面料"), (3, "里料/垫脚"),
+                              (4, "单/双码"), (len(widths) - 1, "合计")]:
             draw.text(((edges[column] + edges[column + 1]) // 2, table_top + HEADER_HEIGHT // 2), label,
                       font=fonts.body, fill="white", anchor="mm")
-        for index, column in enumerate(report.columns, 3):
+        for index, column in enumerate(report.columns, size_start):
             left, right = edges[index:index + 2]
             if column.double_label:
                 draw.rectangle((left, table_top, right, table_top + HEADER_HEIGHT // 2), fill=ORANGE)
@@ -108,17 +118,17 @@ def render_size_summary(report: SizeSummaryRenderRequest, fonts: DeliveryFonts) 
             draw.text(((left + right) // 2, table_top + 57), column.label, font=fonts.body, fill="white", anchor="mm")
         for edge in edges:
             draw.line((edge, table_top, edge, header_bottom), fill="white", width=1)
-        draw.line((edges[3], table_top + HEADER_HEIGHT // 2, edges[-2], table_top + HEADER_HEIGHT // 2), fill="white", width=1)
+        draw.line((edges[size_start], table_top + HEADER_HEIGHT // 2, edges[-2], table_top + HEADER_HEIGHT // 2), fill="white", width=1)
 
         y = header_bottom
         for index, (row, row_height) in enumerate(zip(report.rows, heights)):
             middle = y + row_height // 2
-            lines = order_lines[index]
-            for number, line in enumerate(lines):
-                draw.text((edges[0] + 12, middle + (number - (len(lines) - 1) / 2) * LINE_HEIGHT), line,
-                          font=fonts.body, fill=INK, anchor="lm")
-            draw.text(((edges[2] + edges[3]) // 2, middle), row.size_type, font=fonts.body, fill=INK, anchor="mm")
-            for column_index, column in enumerate(report.columns, 3):
+            for column_index, lines in [(0, order_lines[index]), (2, upper_lines[index]), (3, lining_lines[index])]:
+                for number, line in enumerate(lines):
+                    draw.text((edges[column_index] + 12, middle + (number - (len(lines) - 1) / 2) * LINE_HEIGHT), line,
+                              font=fonts.body, fill=INK, anchor="lm")
+            draw.text(((edges[4] + edges[5]) // 2, middle), row.size_type, font=fonts.body, fill=INK, anchor="mm")
+            for column_index, column in enumerate(report.columns, size_start):
                 quantity = row.size_quantities.get(column.key, 0)
                 if quantity > 0:
                     draw.text((edges[column_index + 1] - 12, middle), f"{quantity:,}",
@@ -132,7 +142,7 @@ def render_size_summary(report: SizeSummaryRenderRequest, fonts: DeliveryFonts) 
                       line, font=fonts.body, fill=INK, anchor="mm")
         draw.rectangle((edges[0], table_bottom, edges[-1], total_bottom), fill=TOTAL_FILL)
         draw.text((edges[0] + 12, table_bottom + 28), "合计", font=fonts.body, fill=INK, anchor="lm")
-        for index, column in enumerate(report.columns, 3):
+        for index, column in enumerate(report.columns, size_start):
             quantity = report.totals.get(column.key, 0)
             if quantity > 0:
                 draw.text((edges[index + 1] - 12, table_bottom + 28), f"{quantity:,}", font=fonts.body, fill=INK, anchor="rm")

@@ -210,6 +210,45 @@ class OrderServiceImplTest {
     }
 
     @Test
+    void summarizesDistinctMaterialsWithinTheSelectedStyleAndShipmentScope() {
+        records.add(order(1L, "A", "1001,1002"));
+        records.add(order(2L, "B", "1001"));
+        var shippedDetail = detail(11L, 1L, "1001", 600);
+        shippedDetail.setUpperMaterial(" 羊皮 ");
+        shippedDetail.setLiningMaterial("猪皮里\n羊皮垫脚");
+        var repeatedMaterial = detail(12L, 1L, "1001", 400);
+        repeatedMaterial.setUpperMaterial("羊皮");
+        repeatedMaterial.setLiningMaterial(" 猪皮里\n羊皮垫脚 ");
+        var blankMaterial = detail(13L, 1L, "1001", 100);
+        blankMaterial.setUpperMaterial("  ");
+        var otherStyle = detail(14L, 1L, "1002", 200);
+        otherStyle.setUpperMaterial("牛皮");
+        otherStyle.setLiningMaterial("布里");
+        var otherOrder = detail(21L, 2L, "1001", 300);
+        otherOrder.setUpperMaterial("绒面羊皮");
+        otherOrder.setLiningMaterial("超纤里/垫脚");
+        when(details.selectList(any())).thenReturn(List.of(
+                shippedDetail, repeatedMaterial, blankMaterial, otherStyle, otherOrder));
+        when(shipmentItems.selectList(any())).thenReturn(List.of(shipment(11L)));
+
+        var all = service.getOrderStyle("1001", null, null, "ALL");
+        assertThat(all.upperMaterials()).containsExactly("绒面羊皮", "羊皮");
+        assertThat(all.liningMaterials()).containsExactly("超纤里/垫脚", "猪皮里\n羊皮垫脚");
+        assertThat(all.quantity()).isEqualTo(1400);
+        assertThat(all.orders().get(0).upperMaterial()).isEqualTo("绒面羊皮");
+        assertThat(all.orders().get(0).liningMaterial()).isEqualTo("超纤里/垫脚");
+
+        var shipped = service.listOrderStyles(null, "1001", null, null, "SHIPPED", 1, 20)
+                .getRecords().get(0);
+        assertThat(shipped.upperMaterials()).containsExactly("羊皮");
+        assertThat(shipped.liningMaterials()).containsExactly("猪皮里\n羊皮垫脚");
+        var unshipped = service.listOrderStyles(null, "1001", null, null, "UNSHIPPED", 1, 20)
+                .getRecords().get(0);
+        assertThat(unshipped.upperMaterials()).containsExactly("绒面羊皮", "羊皮");
+        assertThat(unshipped.liningMaterials()).containsExactly("超纤里/垫脚", "猪皮里\n羊皮垫脚");
+    }
+
+    @Test
     void filtersStyleSegmentsBeforeGroupingAndPaginatesTheStyleSummaries() {
         records.add(order(1L, "A", "JCD-172-1-02,JCD-172-1-020"));
         records.add(order(2L, "B", "JCD-172-1-02"));

@@ -103,6 +103,8 @@ export interface OrderStyleOrder {
   lineNo?: number | null;
   developmentNo: string;
   imageUrl?: string;
+  upperMaterial?: string | null;
+  liningMaterial?: string | null;
   quantity?: number | null;
   shippedQuantity?: number | null;
   unshippedQuantity?: number | null;
@@ -123,6 +125,8 @@ export interface OrderStyleRecord {
   key: string;
   developmentNo: string;
   imageUrl?: string;
+  upperMaterials?: string[];
+  liningMaterials?: string[];
   quantity: number;
   shippedQuantity: number;
   unshippedQuantity: number;

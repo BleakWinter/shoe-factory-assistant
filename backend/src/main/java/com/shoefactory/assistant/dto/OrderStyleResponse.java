@@ -11,6 +11,8 @@ public record OrderStyleResponse(
         Integer lineNo,
         String developmentNo,
         String imageUrl,
+        String upperMaterial,
+        String liningMaterial,
         Integer quantity,
         Integer shippedQuantity,
         Integer unshippedQuantity,

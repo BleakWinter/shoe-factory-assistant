@@ -8,6 +8,8 @@ public record OrderStyleSummaryResponse(
         String key,
         String developmentNo,
         String imageUrl,
+        List<String> upperMaterials,
+        List<String> liningMaterials,
         int quantity,
         int shippedQuantity,
         int unshippedQuantity,

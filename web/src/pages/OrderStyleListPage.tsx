@@ -22,6 +22,13 @@ function formatCount(value?: number | null) {
   return value == null ? "—" : value.toLocaleString("zh-CN");
 }
 
+function MaterialValues({ values }: { values?: string[] }) {
+  if (!values?.length) return "—";
+  return <div className="order-style-materials">
+    {values.map((value) => <div key={value}>{value}</div>)}
+  </div>;
+}
+
 function OrderTags({ row }: { row: OrderStyleRecord }) {
   const orders = [...new Map(row.orders.map(({ order }) => [order.id, order])).values()];
   if (orders.length === 0) return "—";
@@ -129,6 +136,8 @@ export default function OrderStyleListPage() {
       </div>,
     },
     { title: "订单号", key: "orderNos", width: 260, render: (_, row) => <OrderTags row={row} /> },
+    { title: "面料", dataIndex: "upperMaterials", width: 260, render: (values?: string[]) => <MaterialValues values={values} /> },
+    { title: "里料/垫脚", dataIndex: "liningMaterials", width: 220, render: (values?: string[]) => <MaterialValues values={values} /> },
     { title: "总双数", dataIndex: "quantity", width: 110, align: "right", render: (value: number) => <span className="order-style-total">{formatCount(value)}</span> },
     { title: "出货状态", key: "shipmentStatus", width: 110, align: "center", render: (_, row) => <ShipmentStatus row={row} /> },
     {

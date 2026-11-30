@@ -76,6 +76,14 @@
   font-weight: 600;
 }
 
+.order-style-materials {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .order-style-order-tags {
   display: flex;
   align-items: center;

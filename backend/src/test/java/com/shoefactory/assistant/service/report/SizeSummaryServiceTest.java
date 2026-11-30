@@ -56,6 +56,32 @@ class SizeSummaryServiceTest {
         assertThat(report.totals()).containsEntry("6", 8).containsEntry("7", 12);
         assertThat(report.totalQuantity()).isEqualTo(20);
     }
+    @Test void keepsQuantitiesWithTheirMaterialsAndOnlyCombinesMatchingMaterials() {
+        var first = row(11, 2, "{\"6\":2}");
+        first.setUpperMaterial("羊皮"); first.setLiningMaterial("猪皮里\n羊皮垫脚");
+        var same = row(12, 3, "{\"7\":3}");
+        same.setUpperMaterial(" 羊皮 "); same.setLiningMaterial(" 猪皮里\n羊皮垫脚 ");
+        var differentUpper = row(13, 4, "{\"8\":4}");
+        differentUpper.setUpperMaterial("牛皮"); differentUpper.setLiningMaterial("猪皮里\n羊皮垫脚");
+        var differentLining = row(14, 6, "{\"9\":6}");
+        differentLining.setUpperMaterial("羊皮"); differentLining.setLiningMaterial("超纤里/垫脚");
+        var blank = row(15, 1, "{\"10\":1}"); blank.setLiningMaterial(" ");
+        var missing = row(16, 2, "{\"10\":2}"); missing.setUpperMaterial(" ");
+        when(details.selectBatchIds(anyCollection())).thenReturn(List.of(
+                first, same, differentUpper, differentLining, blank, missing));
+
+        var report = service.build(request(11L, 12L, 13L, 14L, 15L, 16L));
+
+        assertThat(report.rows()).extracting(SizeSummaryReport.Row::upperMaterial,
+                        SizeSummaryReport.Row::liningMaterial, SizeSummaryReport.Row::quantity)
+                .containsExactly(tuple("羊皮", "猪皮里\n羊皮垫脚", 5),
+                        tuple("牛皮", "猪皮里\n羊皮垫脚", 4), tuple("羊皮", "超纤里/垫脚", 6), tuple("", "", 3));
+        assertThat(report.rows().get(0).sizeQuantities()).containsEntry("6", 2).containsEntry("7", 3);
+        assertThat(report.orderCount()).isEqualTo(1);
+        assertThat(report.totalQuantity()).isEqualTo(18);
+        assertThat(report.totals()).containsEntry("6", 2).containsEntry("7", 3).containsEntry("8", 4)
+                .containsEntry("9", 6).containsEntry("10", 3);
+    }
     @Test void refusesSizesThatCannotBeReconciledInsteadOfInventingAProportion() {
         var detail = row(11, 23, "{\"6\":2,\"7\":3}"); detail.setCartonCount(4);
         when(details.selectBatchIds(anyCollection())).thenReturn(List.of(detail));
