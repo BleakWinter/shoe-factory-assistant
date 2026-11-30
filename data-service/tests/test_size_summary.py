@@ -42,6 +42,7 @@ class SizeSummaryTest(TestCase):
             self.assertEqual(self.client.post("/reports/size-summary/render", json=payload).status_code, 422)
     def test_draws_material_headers_and_values_with_multiline_row_height(self):
         payload = deepcopy(self.payload)
+        payload["visibleColumns"] = ["orderNo", "developmentNo", "upperMaterial", "liningMaterial", "sizeType", "size:6.5", "size:7", "quantity"]
         payload["rows"][0].update({"upperMaterial": "羊皮\n绒面羊皮\n拼色羊皮", "liningMaterial": "猪皮里\n羊皮垫脚"})
         texts = []
         draw_text = ImageDraw.ImageDraw.text
@@ -58,6 +59,7 @@ class SizeSummaryTest(TestCase):
             self.assertGreater(image.height, empty.height)
     def test_wraps_long_materials_without_losing_text_and_rejects_excessive_height(self):
         payload = deepcopy(self.payload)
+        payload["visibleColumns"] = ["orderNo", "developmentNo", "upperMaterial", "liningMaterial", "sizeType", "size:6.5", "size:7", "quantity"]
         material = "拼色绒面羊皮和金属光泽牛皮" * 8
         payload["rows"][0].update({"upperMaterial": material, "liningMaterial": None})
         texts = []
@@ -73,6 +75,36 @@ class SizeSummaryTest(TestCase):
         self.assertEqual("".join(texts), material)
         payload["rows"][0]["upperMaterial"] = "羊皮\n" * 300
         self.assertEqual(self.client.post("/reports/size-summary/render", json=payload).status_code, 422)
+    def test_renders_only_selected_columns_and_keeps_the_full_total(self):
+        payload = deepcopy(self.payload)
+        payload["visibleColumns"] = ["orderNo", "outsole", "sizeType", "size:6.5", "quantity", "shipmentStatus"]
+        payload["rows"][0].update({"upperMaterial": "羊皮\n" * 300, "liningMaterial": "猪皮里", "outsole": "橡胶底\n木包跟"})
+        texts = []
+        draw_text = ImageDraw.ImageDraw.text
+        def capture(draw, xy, text, *args, **kwargs):
+            texts.append(text)
+            return draw_text(draw, xy, text, *args, **kwargs)
+        with patch.object(ImageDraw.ImageDraw, "text", capture):
+            response = self.client.post("/reports/size-summary/render", json=payload)
+        self.assertEqual(response.status_code, 200, response.text if response.status_code != 200 else "")
+        for value in ("大底", "橡胶底", "木包跟", "6.5", "未出货", "5"):
+            self.assertIn(value, texts)
+        for value in ("面料", "里料/垫脚", "猪皮里", "羊皮", "7", "37", "3", "JCD-195-24-01"):
+            self.assertNotIn(value, texts)
+        self.assertLess(texts.index("大底"), texts.index("单/双码"))
+    def test_hides_all_materials_by_default_and_can_render_without_any_size_columns(self):
+        payload = deepcopy(self.payload)
+        payload["rows"][0].update({"upperMaterial": "羊皮\n" * 300, "liningMaterial": "猪皮里", "outsole": "橡胶底"})
+        self.assertEqual(self.client.post("/reports/size-summary/render", json=payload).status_code, 200)
+        payload["visibleColumns"] = ["orderNo", "sizeType", "quantity"]
+        self.assertEqual(self.client.post("/reports/size-summary/render", json=payload).status_code, 200)
+    def test_rejects_unknown_duplicate_or_missing_required_visible_columns(self):
+        for columns in (["orderNo", "sizeType", "quantity", "unknown"],
+                        ["orderNo", "sizeType", "quantity", "outsole", "outsole"],
+                        ["orderNo"], ["orderNo", "sizeType", "quantity", "size:unknown"]):
+            payload = deepcopy(self.payload)
+            payload["visibleColumns"] = columns
+            self.assertEqual(self.client.post("/reports/size-summary/render", json=payload).status_code, 422)
     def test_rejects_oversized_images_before_allocating_them(self):
         payload = deepcopy(self.payload)
         payload["rows"] *= 140

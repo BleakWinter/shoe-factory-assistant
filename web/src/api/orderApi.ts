@@ -93,8 +93,8 @@ export async function fetchOrderStyle(key: string, params: Pick<OrderStyleQueryP
   return data;
 }
 
-export async function generateSizeSummary(developmentNo: string, detailIds: number[]) {
-  const response = await request.post<Blob>("/orders/styles/size-summary", { developmentNo, detailIds }, { responseType: "blob" });
+export async function generateSizeSummary(developmentNo: string, detailIds: number[], visibleColumns: string[]) {
+  const response = await request.post<Blob>("/orders/styles/size-summary", { developmentNo, detailIds, visibleColumns }, { responseType: "blob" });
   const header = response.headers["content-disposition"] as string | undefined;
   const encodedName = header?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
   let filename = `${developmentNo}_未出货尺码汇总.png`;

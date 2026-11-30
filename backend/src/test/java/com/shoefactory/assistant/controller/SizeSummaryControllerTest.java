@@ -29,7 +29,7 @@ class SizeSummaryControllerTest {
     }
     @Test void returnsThePngAsAnAttachmentWithoutCachingIt() throws Exception {
         var report = new SizeSummaryReport("JCD-195-24-01", OffsetDateTime.parse("2026-11-22T12:00:00+08:00"),
-                List.of(), List.of(), 1, 1, List.of(), List.of(), Map.of(), 5);
+                List.of(), List.of(), 1, 1, List.of(), List.of(), Map.of(), 5, null);
         byte[] bytes = new byte[]{(byte) 137, 80, 78, 71, 13, 10, 26, 10, 1};
         when(service.build(any())).thenReturn(report); when(renderer.render(report)).thenReturn(bytes);
         mvc.perform(post("/api/orders/styles/size-summary").contentType(MediaType.APPLICATION_JSON)

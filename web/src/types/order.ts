@@ -105,6 +105,7 @@ export interface OrderStyleOrder {
   imageUrl?: string;
   upperMaterial?: string | null;
   liningMaterial?: string | null;
+  outsole?: string | null;
   quantity?: number | null;
   shippedQuantity?: number | null;
   unshippedQuantity?: number | null;
@@ -127,6 +128,7 @@ export interface OrderStyleRecord {
   imageUrl?: string;
   upperMaterials?: string[];
   liningMaterials?: string[];
+  outsoles?: string[];
   quantity: number;
   shippedQuantity: number;
   unshippedQuantity: number;

@@ -8,5 +8,10 @@ import java.util.List;
 
 public record SizeSummaryRequest(
         @NotBlank String developmentNo,
-        @NotEmpty @Size(max = 2000) List<@NotNull Long> detailIds
-) {}
+        @NotEmpty @Size(max = 2000) List<@NotNull Long> detailIds,
+        @Size(max = 40) List<@NotBlank @Size(max = 45) String> visibleColumns
+) {
+    public SizeSummaryRequest(String developmentNo, List<Long> detailIds) {
+        this(developmentNo, detailIds, null);
+    }
+}

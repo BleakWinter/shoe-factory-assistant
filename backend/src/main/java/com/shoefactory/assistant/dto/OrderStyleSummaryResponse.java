@@ -10,6 +10,7 @@ public record OrderStyleSummaryResponse(
         String imageUrl,
         List<String> upperMaterials,
         List<String> liningMaterials,
+        List<String> outsoles,
         int quantity,
         int shippedQuantity,
         int unshippedQuantity,

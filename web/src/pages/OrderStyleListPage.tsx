@@ -18,6 +18,8 @@ interface FilterValues {
   developmentNoPaths?: string[][];
 }
 
+const DEFAULT_HIDDEN_COLUMNS = ["upperMaterials", "liningMaterials", "outsoles"];
+
 function formatCount(value?: number | null) {
   return value == null ? "—" : value.toLocaleString("zh-CN");
 }
@@ -138,6 +140,7 @@ export default function OrderStyleListPage() {
     { title: "订单号", key: "orderNos", width: 260, render: (_, row) => <OrderTags row={row} /> },
     { title: "面料", dataIndex: "upperMaterials", width: 260, render: (values?: string[]) => <MaterialValues values={values} /> },
     { title: "里料/垫脚", dataIndex: "liningMaterials", width: 220, render: (values?: string[]) => <MaterialValues values={values} /> },
+    { title: "大底", dataIndex: "outsoles", width: 240, render: (values?: string[]) => <MaterialValues values={values} /> },
     { title: "总双数", dataIndex: "quantity", width: 110, align: "right", render: (value: number) => <span className="order-style-total">{formatCount(value)}</span> },
     { title: "出货状态", key: "shipmentStatus", width: 110, align: "center", render: (_, row) => <ShipmentStatus row={row} /> },
     {
@@ -186,6 +189,7 @@ export default function OrderStyleListPage() {
         当前仅汇总{query.shipmentStatus === "SHIPPED" ? "已出货" : "未出货"}的订单明细。
       </Typography.Paragraph>}
       <ConfigurableTable<OrderStyleRecord> settingsKey="style-list" rowKey="key" loading={loading} columns={columns} dataSource={rows} className="order-style-summary-table"
+        defaultHiddenKeys={DEFAULT_HIDDEN_COLUMNS} defaultsVersion="optional-materials-v1"
         locale={{ emptyText: "暂无符合条件的款号" }} scroll={{ x: 1100 }}
         pagination={{ current: query.page, pageSize: query.size, total, showSizeChanger: true, showTotal: (count) => `共 ${count} 个款号` }}
         onChange={(pagination) => setQuery((prev) => ({ ...prev, page: pagination.current ?? 1, size: pagination.pageSize ?? 20 }))} />

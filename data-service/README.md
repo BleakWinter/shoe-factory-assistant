@@ -53,11 +53,11 @@ curl --fail-with-body http://127.0.0.1:8000/reports/delivery/render \
 
 ## 未出货尺码汇总图
 
-`POST /reports/size-summary/render` 接收 Java 核验后的 `SizeSummaryReport`，返回 `image/png`。图片只包含表格：蓝色双层表头、橙色双码对照、订单数据行、合并款号单元格和底部合计；不绘制标题、时间、客户款号／颜色说明及脚注。款号后依次显示「面料」「里料/垫脚」两列，对应行字段为 `upperMaterial`、`liningMaterial`，保留换行并按内容增加行高，空值显示「—」。单码数量不转换；与固定对照不一致的双码保留原始组合并单独列出。每行、各尺码合计和总双数必须一致，否则返回 `422`；绘图与货期日报共用串行锁。
+`POST /reports/size-summary/render` 接收 Java 核验后的 `SizeSummaryReport`，返回 `image/png`。图片按 `visibleColumns` 指定的列及顺序绘制，含蓝色双层表头、橙色双码对照和底部合计；不绘制标题、时间、客户款号／颜色说明及脚注。可选列「面料」「里料/垫脚」「大底」对应 `upperMaterial`、`liningMaterial`、`outsole`，默认隐藏，显示时保留换行并按内容增加行高，空值显示「—」。尺码列使用 `size:尺码键`，只绘制选中的尺码列；隐藏尺码仍参与完整数量校验及订单双数合计。单码数量不转换；与固定对照不一致的双码保留原始组合并单独列出。每行、各尺码合计和总双数必须一致，否则返回 `422`；绘图与货期日报共用串行锁。
 
-业务入口是 Java 的 `POST /api/orders/styles/size-summary`，请求字段为 `developmentNo` 和 `detailIds`。Java 重新读取所选明细、面料、里料/垫脚及出货引用，拒绝已出货、混款、缺少尺码或数量无法核对的请求。仅在尺码总数乘箱数恰好等于订单双数时，才按每箱配码换算。相同订单下的多条明细按单码／双码及面料、里料/垫脚分别汇总，用料不同的明细不合并，重复明细 ID 只计一次。
+业务入口是 Java 的 `POST /api/orders/styles/size-summary`，请求字段为 `developmentNo`、`detailIds`、`visibleColumns`。Java 重新读取所选明细、用料及出货引用，拒绝已出货、混款、缺少尺码、数量无法核对及无效显示列的请求。仅在尺码总数乘箱数恰好等于订单双数时，才按每箱配码换算。相同订单下的多条明细按单码／双码及当前选中的用料列分别汇总；隐藏用料不拆分汇总行，重复明细 ID 只计一次。省略 `visibleColumns` 的旧请求使用订单号、款号、单/双码、全部尺码及合计。
 
-前端在款号的关联订单页默认勾选有尺码数据的未出货明细，生成后先预览，再下载 PNG。部署需同时发布 Java、前端和本服务。Java 默认请求 `http://data-service:8000/reports/size-summary/render`，可用 `APP_SIZE_SUMMARY_RENDER_URL` 覆盖，例如宿主机调试时设为 `http://127.0.0.1:8000/reports/size-summary/render`。
+前端在款号的关联订单页默认勾选有尺码数据的未出货明细；图片与打印跟随该页当前「显示列」。面料、里料/垫脚和大底默认不显示，后续勾选保存在本机；升级会保留其他已有的隐藏列设置。生成后可下载 PNG 或直接打印当前预览图片，打印默认 A4 横向并按比例适配纸张。部署需同时发布 Java、前端和本服务。Java 默认请求 `http://data-service:8000/reports/size-summary/render`，可用 `APP_SIZE_SUMMARY_RENDER_URL` 覆盖，例如宿主机调试时设为 `http://127.0.0.1:8000/reports/size-summary/render`。
 
 ## 测试
 

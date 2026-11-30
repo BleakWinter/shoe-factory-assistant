@@ -15,9 +15,10 @@ public record SizeSummaryReport(
         List<OrderSizeQuantities.Column> columns,
         List<Row> rows,
         Map<String, Integer> totals,
-        int totalQuantity
+        int totalQuantity,
+        List<String> visibleColumns
 ) {
     public record Row(String orderNo, String customerName, String sizeType,
-                      String upperMaterial, String liningMaterial,
+                      String upperMaterial, String liningMaterial, String outsole,
                       Map<String, Integer> sizeQuantities, int quantity) {}
 }

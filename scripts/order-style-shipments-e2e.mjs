@@ -24,6 +24,7 @@ const styles = keys.map((key, index) => ({
   developmentNo: key,
   upperMaterials: index === 0 ? ["羊皮", "绒面羊皮"] : [],
   liningMaterials: index === 0 ? ["猪皮里\n羊皮垫脚"] : [],
+  outsoles: index === 0 ? ["橡胶底"] : [],
   quantity: index === 2 ? 32 : 16,
   shippedQuantity: index < 2 ? 0 : 16,
   unshippedQuantity: index < 3 ? 16 : 0,
@@ -147,11 +148,21 @@ try {
   await page.goto(origin + listPath);
   await styleRow(0).waitFor();
   assert.equal(requests.length, 0, "do not fetch shipments per style while loading the list");
+  for (const name of ["面料", "里料/垫脚", "大底"]) {
+    assert.equal(await page.getByRole("columnheader", { name, exact: true }).count(), 0);
+  }
+  assert.equal(await page.locator(".ant-table-content").evaluate((el) => el.scrollWidth > el.clientWidth + 1), false);
+  await page.getByRole("button", { name: /显示列/ }).click();
+  for (const name of ["面料", "里料/垫脚", "大底"]) {
+    await page.getByRole("checkbox", { name, exact: true }).check();
+  }
+  await page.getByRole("heading", { name: "款号列表", exact: true }).click();
   assert.equal(await page.getByRole("columnheader", { name: "面料", exact: true }).count(), 1);
   assert.equal(await page.getByRole("columnheader", { name: "里料/垫脚", exact: true }).count(), 1);
   assert.ok((await styleRow(0).innerText()).includes("绒面羊皮"));
   assert.ok((await styleRow(0).innerText()).includes("猪皮里\n羊皮垫脚"));
-  assert.equal(await styleRow(1).getByRole("cell", { name: "—", exact: true }).count(), 2);
+  assert.equal(await styleRow(0).getByRole("cell", { name: "橡胶底", exact: true }).count(), 1);
+  assert.equal(await styleRow(1).getByRole("cell", { name: "—", exact: true }).count(), 3);
   assert.equal(await page.getByRole("columnheader", { name: "相关单据", exact: true }).count(), 1);
   assert.equal(
     await styleRow(0).getByRole("button", { name: /查看出货单/ }).isDisabled(),
@@ -172,6 +183,7 @@ try {
   await page.getByRole("button", { name: /显示列/ }).click();
   await page.getByRole("checkbox", { name: "面料", exact: true }).uncheck();
   await page.getByRole("checkbox", { name: "里料/垫脚", exact: true }).uncheck();
+  await page.getByRole("checkbox", { name: "大底", exact: true }).uncheck();
   await page.getByRole("heading", { name: "款号列表", exact: true }).click();
   assert.equal(await page.getByRole("columnheader", { name: "面料", exact: true }).count(), 0);
   assert.equal(await page.getByRole("columnheader", { name: "里料/垫脚", exact: true }).count(), 0);

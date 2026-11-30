@@ -1,4 +1,4 @@
-import { ArrowLeftOutlined, DownloadOutlined, FileImageOutlined, ReloadOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, DownloadOutlined, FileImageOutlined, PrinterOutlined, ReloadOutlined } from "@ant-design/icons";
 import { Alert, App, Button, Image, Modal, Segmented, Space, Tag, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -8,6 +8,7 @@ import { useCustomers } from "../hooks/useCustomers";
 import type { OrderStyleOrder, OrderStyleRecord, ShipmentStatusFilter } from "../types/order";
 import { formatEmpty } from "../utils/format";
 import { orderStyleListPath, parseOrderStyleQuery } from "../utils/orderStyleFilters";
+import { printImage } from "../utils/printImage";
 import ConfigurableTable from "../components/ConfigurableTable";
 import { createSizeColumns, sizeColumnLabels } from "../components/OrderSizeColumns";
 import "./orderStyleList.css";
@@ -15,6 +16,8 @@ import "./orderStyleList.css";
 function formatCount(value?: number | null) {
   return value == null ? "—" : value.toLocaleString("zh-CN");
 }
+
+const DEFAULT_HIDDEN_COLUMNS = ["upperMaterial", "liningMaterial", "outsole"];
 
 export default function OrderStyleOrdersPage() {
   const navigate = useNavigate();
@@ -28,13 +31,16 @@ export default function OrderStyleOrdersPage() {
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [visibleColumns, setVisibleColumns] = useState<string[]>([]);
   const [generating, setGenerating] = useState(false);
-  const [preview, setPreview] = useState<{ url: string; filename: string }>();
+  const [preview, setPreview] = useState<{ url: string; filename: string; blob: Blob }>();
+  const [printing, setPrinting] = useState(false);
+  const printController = useRef<AbortController>();
   const mounted = useRef(true);
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => { mounted.current = false; printController.current?.abort(); };
   }, []);
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview.url); }, [preview]);
 
@@ -68,8 +74,8 @@ export default function OrderStyleOrdersPage() {
     if (!summary || selected.length === 0) return;
     setGenerating(true);
     try {
-      const result = await generateSizeSummary(summary.developmentNo, selected.map((row) => row.detailId as number));
-      if (mounted.current) setPreview({ url: URL.createObjectURL(result.blob), filename: result.filename });
+      const result = await generateSizeSummary(summary.developmentNo, selected.map((row) => row.detailId as number), visibleColumns);
+      if (mounted.current) setPreview({ url: URL.createObjectURL(result.blob), filename: result.filename, blob: result.blob });
     } catch (reason) {
       if (mounted.current) message.error(reason instanceof Error ? reason.message : "尺码汇总图生成失败");
     } finally {
@@ -83,6 +89,23 @@ export default function OrderStyleOrdersPage() {
     link.href = preview.url;
     link.download = preview.filename;
     link.click();
+  }
+
+  async function printPreview() {
+    if (!preview || printing) return;
+    const controller = new AbortController();
+    printController.current = controller;
+    setPrinting(true);
+    try {
+      await printImage(preview.blob, preview.filename, controller.signal);
+    } catch (reason) {
+      if (mounted.current && !controller.signal.aborted) {
+        message.error(reason instanceof Error ? reason.message : "汇总图片打印失败，请重试");
+      }
+    } finally {
+      if (printController.current === controller) printController.current = undefined;
+      if (mounted.current) setPrinting(false);
+    }
   }
 
   const columns = useMemo<ColumnsType<OrderStyleOrder>>(() => {
@@ -104,9 +127,12 @@ export default function OrderStyleOrdersPage() {
             : !row.hasSizeQuantities && <Typography.Text type="secondary">暂无尺码</Typography.Text>}
         </div>,
       },
+      { title: "款号", dataIndex: "developmentNo", width: 220, render: formatEmpty },
       { title: "面料", dataIndex: "upperMaterial", width: 260,
         render: (value?: string | null) => <div className="order-style-materials">{formatEmpty(value)}</div> },
       { title: "里料/垫脚", dataIndex: "liningMaterial", width: 220,
+        render: (value?: string | null) => <div className="order-style-materials">{formatEmpty(value)}</div> },
+      { title: "大底", dataIndex: "outsole", width: 240,
         render: (value?: string | null) => <div className="order-style-materials">{formatEmpty(value)}</div> },
       ...sizeHeaders,
       ...(!sizeColumns?.length ? [{ title: "尺码数量（双）", key: "emptySizes", width: 160,
@@ -151,11 +177,14 @@ export default function OrderStyleOrdersPage() {
         <div>
           <Typography.Text>已选 {selected.length} 条未出货明细，共 {formatCount(selected.reduce((count, row) => count + (row.quantity || 0), 0))} 双</Typography.Text>
           <Typography.Text type="secondary">仅可选择已有尺码数据的未出货明细；表内各尺码数量单位为双</Typography.Text>
+          <Typography.Text type="secondary">图片和打印按当前「显示列」生成</Typography.Text>
         </div>
         <Button type="primary" icon={<FileImageOutlined />} loading={generating}
-          disabled={loading || selected.length === 0 || !summary?.developmentNo} onClick={() => void generateImage()}>生成未出货尺码汇总图</Button>
+          disabled={loading || selected.length === 0 || !summary?.developmentNo || visibleColumns.length === 0} onClick={() => void generateImage()}>生成未出货尺码汇总图</Button>
       </div>
       <ConfigurableTable<OrderStyleOrder> settingsKey="style-order-details" columnLabels={sizeColumnLabels(sizeColumns || [])}
+        defaultHiddenKeys={DEFAULT_HIDDEN_COLUMNS} defaultsVersion="optional-materials-v1"
+        onVisibleColumnsChange={setVisibleColumns} columnSettingsDisabled={generating}
         rowKey="key" loading={loading} columns={columns} dataSource={summary?.orders || []}
         className="order-style-summary-table size-quantity-table" size="middle"
         scroll={{ x: 480 + ((sizeColumns?.length || 0) * 52 || 160) }}
@@ -167,7 +196,9 @@ export default function OrderStyleOrdersPage() {
         pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (count) => `共 ${count} 条明细` }} />
     </div>
     <Modal open={Boolean(preview)} title="未出货尺码汇总图" width="min(1200px, 95vw)" onCancel={() => setPreview(undefined)}
-      footer={<Space><Button onClick={() => setPreview(undefined)}>关闭</Button><Button type="primary" icon={<DownloadOutlined />} onClick={downloadImage}>下载图片</Button></Space>}>
+      footer={<Space><Button onClick={() => setPreview(undefined)}>关闭</Button>
+        <Button icon={<DownloadOutlined />} onClick={downloadImage}>下载图片</Button>
+        <Button type="primary" icon={<PrinterOutlined />} loading={printing} onClick={() => void printPreview()}>打印</Button></Space>}>
       {preview && <Image src={preview.url} alt="未出货尺码汇总图" style={{ width: "100%" }} />}
     </Modal>
   </div>;

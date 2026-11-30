@@ -216,9 +216,11 @@ class OrderServiceImplTest {
         var shippedDetail = detail(11L, 1L, "1001", 600);
         shippedDetail.setUpperMaterial(" 羊皮 ");
         shippedDetail.setLiningMaterial("猪皮里\n羊皮垫脚");
+        shippedDetail.setOutsole(" 橡胶底 ");
         var repeatedMaterial = detail(12L, 1L, "1001", 400);
         repeatedMaterial.setUpperMaterial("羊皮");
         repeatedMaterial.setLiningMaterial(" 猪皮里\n羊皮垫脚 ");
+        repeatedMaterial.setOutsole("橡胶底");
         var blankMaterial = detail(13L, 1L, "1001", 100);
         blankMaterial.setUpperMaterial("  ");
         var otherStyle = detail(14L, 1L, "1002", 200);
@@ -227,6 +229,7 @@ class OrderServiceImplTest {
         var otherOrder = detail(21L, 2L, "1001", 300);
         otherOrder.setUpperMaterial("绒面羊皮");
         otherOrder.setLiningMaterial("超纤里/垫脚");
+        otherOrder.setOutsole("TPR底");
         when(details.selectList(any())).thenReturn(List.of(
                 shippedDetail, repeatedMaterial, blankMaterial, otherStyle, otherOrder));
         when(shipmentItems.selectList(any())).thenReturn(List.of(shipment(11L)));
@@ -234,9 +237,11 @@ class OrderServiceImplTest {
         var all = service.getOrderStyle("1001", null, null, "ALL");
         assertThat(all.upperMaterials()).containsExactly("绒面羊皮", "羊皮");
         assertThat(all.liningMaterials()).containsExactly("超纤里/垫脚", "猪皮里\n羊皮垫脚");
+        assertThat(all.outsoles()).containsExactly("TPR底", "橡胶底");
         assertThat(all.quantity()).isEqualTo(1400);
         assertThat(all.orders().get(0).upperMaterial()).isEqualTo("绒面羊皮");
         assertThat(all.orders().get(0).liningMaterial()).isEqualTo("超纤里/垫脚");
+        assertThat(all.orders().get(0).outsole()).isEqualTo("TPR底");
 
         var shipped = service.listOrderStyles(null, "1001", null, null, "SHIPPED", 1, 20)
                 .getRecords().get(0);

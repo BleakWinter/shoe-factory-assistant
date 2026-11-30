@@ -70,7 +70,8 @@ class SizeSummaryServiceTest {
         when(details.selectBatchIds(anyCollection())).thenReturn(List.of(
                 first, same, differentUpper, differentLining, blank, missing));
 
-        var report = service.build(request(11L, 12L, 13L, 14L, 15L, 16L));
+        var report = service.build(new SizeSummaryRequest("JCD-195-24-01", List.of(11L, 12L, 13L, 14L, 15L, 16L),
+                List.of("orderNo", "upperMaterial", "liningMaterial", "sizeType", "quantity")));
 
         assertThat(report.rows()).extracting(SizeSummaryReport.Row::upperMaterial,
                         SizeSummaryReport.Row::liningMaterial, SizeSummaryReport.Row::quantity)
@@ -86,6 +87,46 @@ class SizeSummaryServiceTest {
         var detail = row(11, 23, "{\"6\":2,\"7\":3}"); detail.setCartonCount(4);
         when(details.selectBatchIds(anyCollection())).thenReturn(List.of(detail));
         assertThatThrownBy(() -> service.build(request(11L))).isInstanceOf(BusinessException.class).hasMessageContaining("尺码合计与双数不一致");
+    }
+    @Test void hidesMaterialsByDefaultAndCombinesRowsWhoseVisibleFieldsMatch() {
+        var first = row(11, 2, "{\"6\":2}");
+        first.setUpperMaterial("羊皮"); first.setLiningMaterial("猪皮里"); first.setOutsole("橡胶底");
+        var second = row(12, 3, "{\"7\":3}");
+        second.setUpperMaterial("牛皮"); second.setLiningMaterial("布里"); second.setOutsole("TPR底");
+        when(details.selectBatchIds(anyCollection())).thenReturn(List.of(first, second));
+
+        var report = service.build(request(11L, 12L));
+
+        assertThat(report.rows()).hasSize(1);
+        assertThat(report.rows().get(0).quantity()).isEqualTo(5);
+        assertThat(report.visibleColumns()).doesNotContain("upperMaterial", "liningMaterial", "outsole");
+        assertThat(report.rows().get(0).upperMaterial()).isEmpty();
+        assertThat(report.rows().get(0).liningMaterial()).isEmpty();
+        assertThat(report.rows().get(0).outsole()).isEmpty();
+    }
+    @Test void groupsByTheSelectedOutsoleAndKeepsHiddenSizeQuantitiesInTheFullTotal() {
+        var first = row(11, 2, "{\"6\":2}"); first.setOutsole(" 橡胶底 "); first.setUpperMaterial("羊皮");
+        var same = row(12, 3, "{\"7\":3}"); same.setOutsole("橡胶底"); same.setUpperMaterial("牛皮");
+        var other = row(13, 4, "{\"8\":4}"); other.setOutsole("TPR底");
+        when(details.selectBatchIds(anyCollection())).thenReturn(List.of(first, same, other));
+        var visible = List.of("orderNo", "outsole", "sizeType", "size:7", "size:12", "quantity", "shipmentStatus");
+
+        var report = service.build(new SizeSummaryRequest("JCD-195-24-01", List.of(11L, 12L, 13L), visible));
+
+        assertThat(report.visibleColumns()).containsExactlyElementsOf(visible);
+        assertThat(report.rows()).extracting(SizeSummaryReport.Row::outsole, SizeSummaryReport.Row::quantity)
+                .containsExactly(tuple("橡胶底", 5), tuple("TPR底", 4));
+        assertThat(report.totalQuantity()).isEqualTo(9);
+        assertThat(report.totals()).containsEntry("6", 2).containsEntry("7", 3).containsEntry("8", 4);
+        assertThat(report.columns()).extracting(column -> column.key()).contains("12");
+    }
+    @Test void rejectsUnknownDuplicateOrMissingRequiredDisplayColumns() {
+        for (var visible : List.of(List.of("orderNo", "sizeType", "quantity", "secret"),
+                List.of("orderNo", "sizeType", "quantity", "outsole", "outsole"),
+                List.of("orderNo"), List.of("orderNo", "sizeType", "quantity", "size:6.5/36"))) {
+            assertThatThrownBy(() -> service.build(new SizeSummaryRequest("JCD-195-24-01", List.of(11L), visible)))
+                    .isInstanceOf(BusinessException.class);
+        }
     }
     @Test void rejectsASelectionThatWasShippedAfterThePageLoaded() {
         when(details.selectBatchIds(anyCollection())).thenReturn(List.of(row(11, 2, "{\"6\":2}")));

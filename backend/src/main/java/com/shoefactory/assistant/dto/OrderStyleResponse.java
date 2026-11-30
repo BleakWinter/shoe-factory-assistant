@@ -13,6 +13,7 @@ public record OrderStyleResponse(
         String imageUrl,
         String upperMaterial,
         String liningMaterial,
+        String outsole,
         Integer quantity,
         Integer shippedQuantity,
         Integer unshippedQuantity,
