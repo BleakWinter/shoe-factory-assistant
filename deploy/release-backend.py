@@ -19,6 +19,7 @@ ROOT = Path('/srv/shoe-factory-backend')
 QUEUE = Path('/srv/shoe-factory-backend-queue')
 PROXY = ROOT / 'nginx/upstream.conf'
 RUNTIME = 'localhost/shoe-factory-backend-runtime:java17'
+RELEASE_LABEL = 'org.shoe-factory.backend-jar'
 MAX_JAR_SIZE = 160 * 1024 * 1024
 API = '/api/customer-configs'
 SITE = 'http://100.107.45.39'
@@ -113,6 +114,52 @@ def receive_jar(path, request, expected):
         raise ValueError('Backend JAR checksum did not match the submitted build.')
 
 
+def stopped_backend_releases():
+    ids = docker('container', 'ls', '-aq', '--no-trunc', '--filter', f'label={RELEASE_LABEL}',
+                 '--filter', 'status=exited', capture=True).splitlines()
+    if not ids:
+        return []
+    releases = []
+    for instance in json.loads(docker('container', 'inspect', *ids, capture=True)):
+        labels = instance['Config']['Labels'] or {}
+        digest = labels.get(RELEASE_LABEL, '')
+        if (instance['State']['Status'] == 'exited'
+                and re.fullmatch(r'[0-9a-f]{64}', digest)
+                and instance['Name'] == '/shoe-factory-backend-' + digest[:12]
+                and labels.get('com.docker.compose.project') == 'shoe-backend-' + digest[:12]
+                and labels.get('com.docker.compose.service') == 'backend'
+                and instance['Config']['Image'] == 'shoe-factory-backend:jar-' + digest):
+            releases.append((digest, instance))
+    return releases
+
+
+def clean_backend_history(current_digest, previous_digest):
+    try:
+        if docker('stop', 'shoe-factory-backend-' + previous_digest[:12], check=False) != 0:
+            raise RuntimeError('Could not stop the previous backend.')
+        releases = stopped_backend_releases()
+        if not any(digest == previous_digest for digest, _ in releases):
+            raise RuntimeError('Could not confirm the stopped rollback container.')
+
+        for digest, instance in releases:
+            if digest in {current_digest, previous_digest}:
+                continue
+            if docker('container', 'rm', instance['Id'], check=False) != 0:
+                print(f'Could not remove old backend container {instance["Name"]}.', file=sys.stderr)
+                continue
+
+            image = instance['Config']['Image']
+            image_id = docker('image', 'ls', '-q', '--no-trunc', '--filter', f'reference={image}', capture=True)
+            if image_id != instance['Image']:
+                continue
+            if docker('container', 'ls', '-aq', '--filter', f'ancestor={image_id}', capture=True):
+                continue
+            if docker('image', 'rm', '--no-prune', image, check=False) != 0:
+                print(f'Could not remove old backend image {image}.', file=sys.stderr)
+    except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f'Backend release is live, but history cleanup could not finish: {error}', file=sys.stderr)
+
+
 def release(stage, digest):
     previous = PROXY.read_bytes()
     match = re.match(rb'# jar-sha256 ([0-9a-f]{64})\n', previous)
@@ -125,7 +172,7 @@ def release(stage, digest):
     try:
         if previous_digest != digest:
             existing = docker('ps', '-aq', '--filter', 'name=^/' + container + '$', capture=True)
-            if existing and docker('inspect', '-f', '{{index .Config.Labels "org.shoe-factory.backend-jar"}}',
+            if existing and docker('inspect', '-f', '{{index .Config.Labels "' + RELEASE_LABEL + '"}}',
                                    container, capture=True) != digest:
                 raise RuntimeError('Backend container name is already in use by a different release.')
             owns_candidate = True
@@ -180,7 +227,7 @@ add_header X-Shoe-Backend-Jar {digest} always;
         raise
 
     if previous_digest and previous_digest != digest:
-        docker('stop', 'shoe-factory-backend-' + previous_digest[:12], check=False)
+        clean_backend_history(digest, previous_digest)
     print(f'Published backend JAR SHA-256 {digest} at {SITE}{API}', flush=True)
 
 
