@@ -511,6 +511,7 @@ export default function App() {
   } else if (view.kind === "recordDetail" || view.kind === "receiveResult") {
     page = currentRecord ? (
       <RecordView
+        key={currentRecord.id}
         record={currentRecord}
         mode={view.kind === "receiveResult" ? "result" : "detail"}
         cancelling={submitting}

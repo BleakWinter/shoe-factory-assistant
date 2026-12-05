@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { ReceivingRecord } from "../types";
 import { recordOrderTag } from "../lib/orders";
 import { Tag } from "./Tag";
@@ -9,8 +10,18 @@ interface RecordViewProps {
   onCancel: () => void;
 }
 
+type ShippingFilter = "all" | "shipped" | "unshipped";
+
 export function RecordView({ record, mode, cancelling, onCancel }: RecordViewProps) {
+  const [filter, setFilter] = useState<ShippingFilter>("all");
   const cancelled = record.status === "已取消";
+  const { shippedLineCount, unshippedLineCount } = record;
+  const filters = [
+    ["all", "全部", shippedLineCount + unshippedLineCount],
+    ["shipped", "已开单", shippedLineCount],
+    ["unshipped", "未开单", unshippedLineCount],
+  ] as const;
+  const activeFilter = cancelled ? "all" : filter;
   return (
     <>
       {mode === "result" ? (
@@ -21,7 +32,7 @@ export function RecordView({ record, mode, cancelling, onCancel }: RecordViewPro
               <Tag tone={cancelled ? "gray" : "blue"}>{record.status}</Tag>
             </div>
             <div className="row">
-              <span className="orderno">{record.no}</span>
+              <span className="orderno record-no">{record.no}</span>
               <span className="meta">
                 {record.boxCount} 箱 · {record.pairs} 双
               </span>
@@ -58,7 +69,7 @@ export function RecordView({ record, mode, cancelling, onCancel }: RecordViewPro
       ) : (
         <div className="card">
           <div className="row">
-            <span className="orderno">{record.no}</span>
+            <span className="orderno record-no">{record.no}</span>
             <Tag tone={cancelled ? "gray" : "blue"}>{record.status}</Tag>
           </div>
           <div className="meta">
@@ -96,7 +107,27 @@ export function RecordView({ record, mode, cancelling, onCancel }: RecordViewPro
         </div>
       ) : null}
 
+      {!cancelled && (
+        <div className="seg seg-three" role="group" aria-label="款明细开单状态">
+          {filters.map(([key, label, count]) => (
+            <button
+              type="button"
+              key={key}
+              className={filter === key ? "on" : ""}
+              aria-pressed={filter === key}
+              onClick={() => setFilter(key)}
+            >
+              {label} {count} 条
+            </button>
+          ))}
+        </div>
+      )}
+
       {record.orders.map((order) => {
+        const lines = order.lines.filter(
+          (line) => activeFilter === "all" || line.shipped === (activeFilter === "shipped"),
+        );
+        if (lines.length === 0) return null;
         const tag = cancelled ? { text: "已取消", tone: "gray" } : recordOrderTag(order);
         return (
           <div className="card" key={order.id}>
@@ -111,48 +142,71 @@ export function RecordView({ record, mode, cancelling, onCancel }: RecordViewPro
                 缺 {order.missingBoxes}
               </span>
             </div>
-            {order.lines.map((line, lineIndex) => (
-              <div className="record-line" key={`${line.dev}-${lineIndex}`}>
-                <div className="row">
-                  <span className="meta small muted">
-                    {line.dev}
-                    {line.shipped ? " · 已开单" : line.complete ? " · 已齐套" : ""} · 收 {line.rec}/
-                    {line.total}
-                    {line.short ? ` · 未满 ${line.short} 箱` : ""}
-                  </span>
-                  {line.missing.length > 0 ? (
-                    <span className="meta small red">缺 {line.missing.join("、")}</span>
-                  ) : null}
+            {lines.map((line, lineIndex) => (
+              <section
+                className="record-line"
+                key={line.id ?? `${line.dev}-${lineIndex}`}
+                aria-label={`款号 ${line.dev || "未填写"}`}
+              >
+                <div className="record-line-heading">
+                  <div className="row">
+                    <strong className="record-style-no">
+                      {line.dev ? `款号 ${line.dev}` : "未填写款号"}
+                    </strong>
+                    {!cancelled && (
+                      <Tag tone={line.shipped ? "blue" : "gray"}>
+                        {line.shipped ? "已开单" : "未开单"}
+                      </Tag>
+                    )}
+                  </div>
+                  {line.boxes.length > 0 && (
+                    <div className="meta small">
+                      {cancelled ? "取消前实收" : "本次实收"} {line.boxes.length} 箱
+                    </div>
+                  )}
                 </div>
-                {line.boxes.length > 0 ? (
-                  line.boxes.map((box) => {
-                    const short = box.act < box.exp;
-                    return (
-                      <div className="record-box-row" key={`${line.dev}-${box.no}`}>
-                        <span className="lead">
-                          <strong>箱 {box.no}</strong>
-                          <span className="meta">
-                            {line.dev} · {box.act}/{box.exp} 双
-                          </span>
-                        </span>
-                        <Tag tone={cancelled ? "gray" : short ? "red" : "green"}>
-                          {cancelled
-                            ? "已取消"
-                            : short
-                              ? `未满 · ${box.reason || "未填原因"}`
-                              : "满箱"}
-                        </Tag>
-                      </div>
-                    );
-                  })
-                ) : (
-                  <div className="meta small muted record-line-empty">本次未收这个款</div>
-                )}
-              </div>
+                <div className="record-line-body">
+                  {line.boxes.length > 0 ? (
+                    <ul className="record-carton-grid" aria-label="本次收货箱号">
+                      {line.boxes.map((box) => {
+                        const short = box.act < box.exp;
+                        return (
+                          <li className="record-carton" key={box.no}>
+                            <div className="row">
+                              <strong className="record-carton-no">箱 {box.no}</strong>
+                              <Tag tone={cancelled ? "gray" : short ? "red" : "green"}>
+                                {cancelled ? "已取消" : short ? "未满" : "满箱"}
+                              </Tag>
+                            </div>
+                            <div className="meta">实收 {box.act}/{box.exp} 双</div>
+                            {short && !cancelled && (
+                              <div className="meta small red">{box.reason || "未填原因"}</div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <div className="meta small muted">暂无本次箱号</div>
+                  )}
+                  <div className="meta small record-line-summary">
+                    {cancelled ? "取消前已收" : "累计已收"} {line.rec} / {line.total} 箱
+                    {!line.shipped && line.complete ? " · 已齐套" : ""}
+                    {line.short ? ` · 未满 ${line.short} 箱` : ""}
+                    {line.missing.length > 0 ? (
+                      <span className="red"> · 缺 {line.missing.join("、")}</span>
+                    ) : null}
+                  </div>
+                </div>
+              </section>
             ))}
           </div>
         );
       })}
+
+      {activeFilter !== "all" && filters.find(([key]) => key === activeFilter)?.[2] === 0 && (
+        <div className="empty">本次没有{activeFilter === "shipped" ? "已开单" : "未开单"}的款明细</div>
+      )}
 
       {!cancelled && record.status !== "已完成" && (
         <div className="hintcard">

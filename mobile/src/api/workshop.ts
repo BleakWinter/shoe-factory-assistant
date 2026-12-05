@@ -15,6 +15,7 @@ interface ServerOrder {
   orderNo: string;
   customerName?: string;
   lines: {
+    id?: string;
     developmentNo: string;
     orderDetailId?: number;
     readyToShip?: boolean;
@@ -96,6 +97,7 @@ function toRecord(record: ServerRecord): ReceivingRecord {
         ),
       shipped: order.lines.length > 0 && order.lines.every((line) => isShipped(order, line)),
       lines: order.lines.map((line) => ({
+        id: line.id,
         dev: line.developmentNo,
         shipped: isShipped(order, line),
         complete:
@@ -134,6 +136,8 @@ function toRecord(record: ServerRecord): ReceivingRecord {
     boxCount: record.receivedBoxCount,
     pairs: record.receivedPairs,
     shortCount: record.shortBoxCount,
+    shippedLineCount: shippedLines,
+    unshippedLineCount: totalLines - shippedLines,
     completeOrders: record.cancelled ? 0 : orders.filter((order) => order.complete).length,
     missingOrders: record.cancelled ? 0 : orders.filter((order) => order.missingBoxes > 0).length,
     shortOrders: record.cancelled

@@ -54,7 +54,8 @@ const records = statuses
             orderNo: `ORDER-${orderId}`,
             customerName: "测试客户",
             lines: [1, 2].map((n) => ({
-              developmentNo: `STYLE-${n}`,
+              id: `${orderId}-${orderId + n}`,
+              developmentNo: status === "部分开单" ? "STYLE-SHARED" : `STYLE-${n}`,
               orderDetailId: orderId + n,
               receivedInRecord: true,
               readyToShip: true,
@@ -157,7 +158,25 @@ try {
   await frame();
   await verify("部分开单", "PARTIAL-23");
   assert.equal(await page.getByText("PENDING-23", { exact: true }).count(), 0);
+  await cards.first().getByText("已开单 1 条 · 未开单 1 条", { exact: true }).waitFor();
   await cards.first().tap();
+  const lineFilters = page.getByRole("group", { name: "款明细开单状态" });
+  const sameStyleLines = page.getByRole("region", { name: "款号 STYLE-SHARED" });
+  await sameStyleLines.first().getByText("已开单", { exact: true }).waitFor();
+  await sameStyleLines.last().getByText("未开单", { exact: true }).waitFor();
+  assert.equal(await sameStyleLines.count(), 2);
+  const firstCartons = sameStyleLines.first().getByRole("list", { name: "本次收货箱号" });
+  const secondCartons = sameStyleLines.last().getByRole("list", { name: "本次收货箱号" });
+  assert.deepEqual(await firstCartons.locator(".record-carton-no").allTextContents(), ["箱 001"]);
+  assert.deepEqual(await secondCartons.locator(".record-carton-no").allTextContents(), ["箱 002"]);
+  await lineFilters.getByRole("button", { name: "已开单 1 条", exact: true }).tap();
+  await sameStyleLines.getByText("箱 001", { exact: true }).waitFor();
+  assert.equal(await sameStyleLines.getByText("箱 002", { exact: true }).count(), 0);
+  await lineFilters.getByRole("button", { name: "未开单 1 条", exact: true }).tap();
+  await sameStyleLines.getByText("箱 002", { exact: true }).waitFor();
+  assert.equal(await sameStyleLines.getByText("箱 001", { exact: true }).count(), 0);
+  await lineFilters.getByRole("button", { name: "全部 2 条", exact: true }).tap();
+  assert.equal(await sameStyleLines.count(), 2);
   await page.getByRole("button", { name: "记录", exact: true }).tap();
   await verify("部分开单", "PARTIAL-23");
   assert.equal(await select.inputValue(), "部分开单", "returning from detail preserves the filter");
@@ -194,7 +213,7 @@ try {
   });
   assert.deepEqual(errors, []);
   console.log(
-    "PASS removed owed tab; all receipt states, full-history server filtering, filtered totals/pagination, end stop, retry, stale isolation, detail return, empty result and no order fetches",
+    "PASS receipt history filtering, pagination, retry, stale isolation, and per-line shipment status and filtering for repeated style numbers",
   );
 } finally {
   releasePending();

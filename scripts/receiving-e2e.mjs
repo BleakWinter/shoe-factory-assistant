@@ -129,6 +129,8 @@ try {
   assert.equal(first.receivedBoxCount, 3);
   assert.equal(first.receivedPairs, 27);
   assert.equal(first.shortBoxCount, 1);
+  await mobile.getByRole("group", { name: "款明细开单状态" })
+    .getByRole("button", { name: "未开单 2 条", exact: true }).waitFor();
   assert.equal(
     await mobile.evaluate(() => localStorage.getItem("shoe-factory-receiving-draft-v1")),
     null,

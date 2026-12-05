@@ -78,13 +78,18 @@ export function RecordsPage({
               }}
             >
               <div className="row">
-                <span className="orderno">{record.no}</span>
+                <span className="orderno record-no">{record.no}</span>
                 <Tag tone={record.status === "已取消" ? "gray" : "blue"}>{record.status}</Tag>
               </div>
               <div className="meta">
                 {record.time} · {record.boxCount} 箱 · {record.pairs} 双 · {record.orders.length}{" "}
                 个订单
               </div>
+              {record.status !== "已取消" && (
+                <div className="meta small record-summary">
+                  已开单 {record.shippedLineCount} 条 · 未开单 {record.unshippedLineCount} 条
+                </div>
+              )}
               {summary.length > 0 ? (
                 <div
                   className={`meta small record-summary ${
@@ -94,17 +99,11 @@ export function RecordsPage({
                   {summary.join(" · ")}
                 </div>
               ) : null}
-              <div
-                className={`meta small record-tip ${
-                  record.status === "已取消" ? "muted" : record.shortCount ? "red" : "green"
-                }`}
-              >
-                {record.status === "已取消"
-                  ? "收货已取消，本次箱子可重新收货"
-                  : record.shortCount
-                    ? `本次有 ${record.shortCount} 箱未满 · 到 PC 查看哪些款已齐套`
-                    : "本次箱子已满 · 到 PC 按款明细开单"}
-              </div>
+              {record.status === "已取消" ? (
+                <div className="meta small muted record-tip">收货已取消，本次箱子可重新收货</div>
+              ) : record.shortCount > 0 && (
+                <div className="meta small red record-tip">本次有 {record.shortCount} 箱未满</div>
+              )}
               <div className="row record-card-foot">
                 <span className="meta small muted">一次收货 = 一张收货记录</span>
                 <span className="linkbtn">查看明细 ›</span>

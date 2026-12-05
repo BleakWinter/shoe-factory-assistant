@@ -309,7 +309,9 @@ button:disabled {
 }
 
 .record-no {
+  min-width: 0;
   font-size: 14px;
+  overflow-wrap: anywhere;
 }
 
 .box-result-title {
@@ -896,11 +898,57 @@ button:disabled {
 }
 
 .record-line {
+  border: 1px solid #cbd8e9;
+  border-radius: 10px;
+  margin-top: 10px;
+}
+
+.record-line-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 9px;
+  border-bottom: 1px solid #dce5f2;
+  border-radius: 9px 9px 0 0;
+  background: #edf3fc;
+}
+
+.record-line-body {
+  padding: 8px;
+}
+
+.record-style-no,
+.record-carton-no,
+.record-line-summary {
+  overflow-wrap: anywhere;
+}
+
+.record-line-summary {
   margin-top: 6px;
 }
 
-.record-line-empty {
-  padding-top: 5px;
+.record-carton-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.record-carton {
+  padding: 6px 7px;
+  border: 1px solid #e4eaf2;
+  border-radius: 7px;
+  background: #f7f9fc;
+}
+
+.record-carton .row {
+  gap: 4px;
+}
+
+.record-carton-no {
+  font-size: 13px;
 }
 
 .record-summary {

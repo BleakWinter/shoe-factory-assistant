@@ -57,7 +57,8 @@ export interface ReceiveSheetState {
 }
 
 export interface RecordLine {
-  shipped?: boolean;
+  id?: string;
+  shipped: boolean;
   complete?: boolean;
   dev: string;
   total: number;
@@ -91,6 +92,8 @@ export interface ReceivingRecord {
   boxCount: number;
   pairs: number;
   shortCount: number;
+  shippedLineCount: number;
+  unshippedLineCount: number;
   completeOrders: number;
   shortOrders: number;
   missingOrders: number;
