@@ -154,7 +154,7 @@ export function RecordView({ record, mode, cancelling, onCancel }: RecordViewPro
         );
       })}
 
-      {!cancelled && (
+      {!cancelled && record.status !== "已完成" && (
         <div className="hintcard">
           {mode === "result"
             ? "到 PC 打开这张记录，勾选已收齐且满箱的款明细行开单；其他款继续等货。"

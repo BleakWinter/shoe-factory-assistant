@@ -328,12 +328,22 @@ public class ReceivingRecordService {
             );
             var expected = expected(id);
             var old = received(id);
+            // PC 出货单可以提前开，货到了仍需保留实收记录。
+            var blockedDetails = new HashSet<>(db.queryForList(
+                "SELECT DISTINCT i.source_detail_id FROM shipping_note_task_item i " +
+                    "JOIN shipping_note_task t ON t.id=i.task_id " +
+                    "WHERE i.order_id=? AND i.source_detail_id IS NOT NULL AND t.source_type<>1",
+                Long.class,
+                id
+            ));
             all.put(id, expected);
             for (var entry : selected.get(id).entrySet()) {
                 var e = expected.get(entry.getKey());
                 var b = entry.getValue();
                 if (e == null) throw new BusinessException("订单中不存在箱号：" + b.cartonNo());
-                if (detailHasShipping(e.detail().getId())) throw new BusinessException("这个款已开出货单，不能再收货");
+                if (blockedDetails.contains(e.detail().getId())) throw new BusinessException(
+                    "这个款已开出货单，不能再收货"
+                );
                 if (old.containsKey(entry.getKey())) throw new BusinessException(
                     "箱 " + e.no() + " 已收货，请刷新后重试"
                 );

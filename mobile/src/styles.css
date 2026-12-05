@@ -659,10 +659,48 @@ button:disabled {
   background: transparent;
   color: #fff;
   border-radius: 8px;
-  height: 32px;
-  padding: 0 11px;
+  min-height: 36px;
+  padding: 0 9px;
   font-size: 12px;
   flex: none;
+}
+
+.sessionbar-summary {
+  display: grid;
+  gap: 2px;
+}
+
+.sessionbar-summary span {
+  color: #d6dce2;
+}
+
+.sessionbar-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.sessionbar-actions button:first-child {
+  border-color: transparent;
+}
+
+.draft-order-heading {
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.draft-order .orderno,
+.draft-order .lead {
+  overflow-wrap: anywhere;
+}
+
+.draft-order .lead {
+  flex-wrap: wrap;
+}
+
+.draft-box-quantity {
+  display: grid;
+  justify-items: end;
+  gap: 3px;
 }
 
 .overlay {

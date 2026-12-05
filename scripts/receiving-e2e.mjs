@@ -102,6 +102,12 @@ try {
   await receiveBox("26251", "001");
   await receiveBox("26251", "002", 7);
   await receiveBox("26240", "001");
+  await mobile.evaluate(() => {
+    const key = "shoe-factory-receiving-draft-v1";
+    const draft = JSON.parse(localStorage.getItem(key));
+    delete draft.boxes.find((box) => box.orderId === 3).details;
+    localStorage.setItem(key, JSON.stringify(draft));
+  });
   await mobile.reload();
   await hasText(mobile, "26251");
   await mobile
@@ -110,6 +116,15 @@ try {
     .click();
   await mobile.locator(".sessionbar").waitFor();
   assert.match(await mobile.locator(".sessionbar").innerText(), /本次已收 3 箱/);
+  assert.match(await mobile.locator(".sessionbar").innerText(), /27 双 · 2 单/);
+  await mobile.getByRole("button", { name: "查看明细", exact: true }).click();
+  await hasText(mobile, "本次收货明细");
+  const draftOrder = mobile.getByRole("region", { name: "26251" });
+  const shortBox = draftOrder.locator(".record-box-row").filter({ hasText: "箱 002" });
+  assert.match(await shortBox.innerText(), /A102[\s\S]*7\/10 双[\s\S]*缺码/);
+  const legacyOrder = mobile.getByRole("region", { name: "26240" });
+  await legacyOrder.getByText("B205", { exact: true }).waitFor();
+  assert.match(await legacyOrder.innerText(), /1 箱 · 10 双[\s\S]*箱 001[\s\S]*10\/10 双/);
   const first = await finishReceipt();
   assert.equal(first.receivedBoxCount, 3);
   assert.equal(first.receivedPairs, 27);

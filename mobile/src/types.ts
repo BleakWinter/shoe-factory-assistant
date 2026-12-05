@@ -6,6 +6,7 @@ export type View =
   | { kind: "list" }
   | { kind: "orderDetail"; orderId: number }
   | { kind: "recordDetail"; recordId: string }
+  | { kind: "receiveDraft" }
   | { kind: "receiveResult"; recordId: string };
 
 export interface Box {
@@ -39,6 +40,12 @@ export interface SessionBox {
   shortReason: string;
   orderId: number;
   boxNo: string;
+  details?: {
+    orderNo: string;
+    customer: string;
+    developmentNo: string;
+    expectedPairs: number;
+  };
 }
 
 export interface ReceiveSheetState {

@@ -28,6 +28,7 @@ import { RecordView } from "./components/RecordView";
 import { MoreIcon, OrdersIcon, ReceivingIcon, RecordsIcon } from "./components/Icons";
 import { OrdersPage } from "./pages/OrdersPage";
 import { OrderDetailPage } from "./pages/OrderDetailPage";
+import { ReceivingDraftPage } from "./pages/ReceivingDraftPage";
 import { ReceivingPage } from "./pages/ReceivingPage";
 import { RecordsPage } from "./pages/RecordsPage";
 import { MorePage } from "./pages/MorePage";
@@ -91,7 +92,9 @@ export default function App() {
   const [recordStatus, setRecordStatus] = useState<RecordStatusFilter>("");
   const [receiveSheet, setReceiveSheet] = useState<ReceiveSheetState | null>(null);
 
-  const ordersActive = view.kind === "list" && (tab === "orders" || tab === "receiving");
+  const ordersActive =
+    (view.kind === "list" || view.kind === "receiveDraft") &&
+    (tab === "orders" || tab === "receiving");
   const query = tab === "orders" ? orderQuery : tab === "receiving" ? receiveQuery : "";
   const includeCartons = tab === "receiving";
   const acceptOrders = useCallback((loaded: Order[]) => {
@@ -252,6 +255,7 @@ export default function App() {
     if (view.kind === "receiveResult") {
       return `result-${view.recordId}`;
     }
+    if (view.kind === "receiveDraft") return "receive-draft";
     return `tab-${tab}-${tab === "records" ? recordStatus : "list"}`;
   }, [tab, view, recordStatus]);
 
@@ -376,6 +380,12 @@ export default function App() {
               boxNo: receiveSheet.boxNo,
               actualPairs: act,
               shortReason: reason,
+              details: {
+                orderNo: found.order.no,
+                customer: found.order.customer,
+                developmentNo: found.line.dev,
+                expectedPairs: receiveSheet.exp,
+              },
             },
           ],
     );
@@ -469,13 +479,15 @@ export default function App() {
         ? currentRecord?.no || "收货记录"
         : view.kind === "receiveResult"
           ? "收货结果"
-          : TAB_TITLES[tab];
+          : view.kind === "receiveDraft"
+            ? "本次收货明细"
+            : TAB_TITLES[tab];
   const backLabel =
-    view.kind === "orderDetail" ? "订单" : view.kind === "recordDetail" ? "记录" : undefined;
-  const onBack =
-    view.kind === "orderDetail" || view.kind === "recordDetail"
-      ? () => setView({ kind: "list" })
-      : undefined;
+    view.kind === "orderDetail" ? "订单" :
+    view.kind === "recordDetail" ? "记录" :
+    view.kind === "receiveDraft" ? "收货" : undefined;
+  const onBack = backLabel ? () => setView({ kind: "list" }) : undefined;
+  const draftPairs = session.reduce((sum, box) => sum + box.actualPairs, 0);
 
   let page: ReactNode;
   if (view.kind === "orderDetail") {
@@ -507,6 +519,8 @@ export default function App() {
     ) : (
       <div className="empty">收货记录不存在</div>
     );
+  } else if (view.kind === "receiveDraft") {
+    page = <ReceivingDraftPage orders={orders} boxes={session} totalPairs={draftPairs} />;
   } else if (tab === "orders") {
     page = (
       <OrdersPage
@@ -574,6 +588,11 @@ export default function App() {
     );
   }
 
+  const endReceivingButton = (className?: string) => (
+    <button type="button" className={className} disabled={submitting} onClick={() => void endReceiving()}>
+      {submitting ? "提交中…" : "结束收货"}
+    </button>
+  );
   const footer =
     view.kind === "receiveResult" ? (
       <div className="fixedbar">
@@ -585,19 +604,29 @@ export default function App() {
             完成
           </button>
         </div>
-        <span className="hint">到 PC 打开这张记录，挑可出订单开出货单</span>
+        {currentRecord && currentRecord.status !== "已完成" && (
+          <span className="hint">到 PC 打开这张记录，给已齐套的未开单款开出货单</span>
+        )}
+      </div>
+    ) : view.kind === "receiveDraft" ? (
+      <div className="fixedbar">
+        {endReceivingButton("btn primary block")}
+        <span className="hint">草稿保存在本机，结束收货后同步到 PC</span>
       </div>
     ) : view.kind === "list" ? (
       <>
         {tab === "receiving" && session.length > 0 ? (
           <div className="sessionbar">
-            <span>
-              本次已收 {session.length} 箱 · {new Set(session.map((item) => item.orderId)).size}{" "}
-              个订单
-            </span>
-            <button type="button" disabled={submitting} onClick={() => void endReceiving()}>
-              {submitting ? "提交中…" : "结束收货"}
-            </button>
+            <div className="sessionbar-summary">
+              <strong>本次已收 {session.length} 箱</strong>
+              <span>{draftPairs} 双 · {new Set(session.map((box) => box.orderId)).size} 单</span>
+            </div>
+            <div className="sessionbar-actions">
+              <button type="button" onClick={() => setView({ kind: "receiveDraft" })}>
+                查看明细
+              </button>
+              {endReceivingButton()}
+            </div>
           </div>
         ) : null}
         <TabBar tab={tab} sessionCount={session.length} onSwitch={switchTab} />

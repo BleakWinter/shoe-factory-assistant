@@ -519,6 +519,44 @@ class ReceivingRecordIntegrationTest {
     }
 
     @Test
+    void pcShipmentCreatedBeforeReceivingDoesNotBlockRecordingActualBoxes() throws Exception {
+        long task = postJson(
+            "/api/shipping-note-tasks",
+            Map.of("items", List.of(Map.of("sourceDetailId", 11))),
+            200
+        ).path("id").asLong();
+
+        var mixedBatch = receipt(
+            "pc-shipped-first",
+            List.of(box(1, "001", 7, "缺码"), box(1, "003", 10, ""))
+        );
+        var first = postJson("/api/receiving-records", mixedBatch, 200);
+        long recordId = first.path("id").asLong();
+        assertThat(first.path("receivedBoxCount").asInt()).isEqualTo(2);
+        assertThat(first.path("receivedPairs").asInt()).isEqualTo(17);
+        assertThat(first.path("shortBoxCount").asInt()).isEqualTo(1);
+        assertThat(first.path("shippedDetailIds").toString()).isEqualTo("[11]");
+        assertThat(first.path("cancellable").asBoolean()).isFalse();
+        assertThat(postJson("/api/receiving-records", mixedBatch, 200).path("id").asLong())
+            .isEqualTo(recordId);
+        postJson(
+            "/api/receiving-records",
+            receipt("pc-shipped-duplicate", List.of(box(1, "001", 10, ""))),
+            400
+        );
+        var second = postJson(
+            "/api/receiving-records",
+            receipt("pc-shipped-second-box", List.of(box(1, "002", 10, ""))),
+            200
+        );
+        assertThat(second.path("receivedBoxCount").asInt()).isEqualTo(1);
+        postJson("/api/receiving-records/" + recordId + "/shipping-draft", Map.of("detailIds", List.of(11)), 400);
+        postJson("/api/receiving-records/" + recordId + "/shipping-draft", Map.of("detailIds", List.of(12)), 200);
+        assertThat(db.queryForList("SELECT id FROM shipping_note_task", Long.class)).containsExactly(task);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM receiving_record_shipping_line", Integer.class)).isZero();
+    }
+
+    @Test
     void cancellationAndShippingCannotBothCommit() throws Exception {
         long record = fullReceipt();
         var pool = Executors.newFixedThreadPool(2);
