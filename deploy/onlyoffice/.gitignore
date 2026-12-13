@@ -1,0 +1,4 @@
+.env
+fonts/
+*.bak
+__pycache__/

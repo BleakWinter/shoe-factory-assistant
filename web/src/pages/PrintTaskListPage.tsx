@@ -1,17 +1,17 @@
 import {
   CheckCircleOutlined,
   DownloadOutlined,
+  FileExcelOutlined,
   InboxOutlined,
-  PlusOutlined,
   PrinterOutlined,
   ReloadOutlined,
-  UploadOutlined,
 } from "@ant-design/icons";
 import { App, Button, Modal, Popover, Select, Space, Table, Tag, Typography, Upload } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { UploadProps } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { appendOrderFile, reuploadOrderFile, uploadOrderFile } from "../api/orderApi";
+import OrderExcelViewer from "../components/OrderExcelViewer";
 import {
   fetchPrintTasks,
   downloadPrintTaskOriginal,
@@ -211,6 +211,8 @@ export default function PrintTaskListPage() {
   const [regenerating, setRegenerating] = useState(false);
   const [markingPrinted, setMarkingPrinted] = useState<PrintType | "">("");
   const [downloadingTaskId, setDownloadingTaskId] = useState<number | null>(null);
+  const [viewRow, setViewRow] = useState<PrintTaskRow>();
+  const viewTask = viewRow?.orderTask || viewRow?.packingTask;
   const downloadRequest = useRef<AbortController | null>(null);
   useEffect(() => () => downloadRequest.current?.abort(), []);
   const downloadOriginal = useCallback(async (row: PrintTaskRow) => {
@@ -528,16 +530,24 @@ export default function PrintTaskListPage() {
       {
         title: "操作",
         key: "actions",
-        width: 430,
+        width: 450,
         fixed: "right",
         render: (_, record) => (
-          <Space size={8}>
+          <Space size={6}>
             <Button
               type="primary"
               icon={<PrinterOutlined />}
               onClick={() => openPrintModal(record)}
             >
               打印
+            </Button>
+            <Button
+              icon={<FileExcelOutlined style={{ color: "#13834e" }} />}
+              disabled={!(record.orderTask || record.packingTask) || uploading ||
+                appendingOrderId !== null || reuploadingOrderId !== null}
+              onClick={() => setViewRow(record)}
+            >
+              在线查看
             </Button>
             <Button
               icon={<DownloadOutlined />}
@@ -553,6 +563,8 @@ export default function PrintTaskListPage() {
             </Button>
             <Upload {...buildAppendProps(record)}>
               <Button
+                type="link"
+                style={{ paddingInline: 2 }}
                 disabled={
                   !record.orderId ||
                   downloadingTaskId !== null ||
@@ -561,13 +573,14 @@ export default function PrintTaskListPage() {
                   (appendingOrderId !== null && appendingOrderId !== record.orderId)
                 }
                 loading={appendingOrderId === record.orderId}
-                icon={<PlusOutlined />}
               >
                 追加一份
               </Button>
             </Upload>
             <Upload {...buildReuploadProps(record)}>
               <Button
+                type="link"
+                style={{ paddingInline: 2 }}
                 disabled={
                   !record.orderId ||
                   downloadingTaskId !== null ||
@@ -576,7 +589,6 @@ export default function PrintTaskListPage() {
                   (reuploadingOrderId !== null && reuploadingOrderId !== record.orderId)
                 }
                 loading={reuploadingOrderId === record.orderId}
-                icon={<UploadOutlined />}
               >
                 重新上传
               </Button>
@@ -594,7 +606,7 @@ export default function PrintTaskListPage() {
         <div>
           <Typography.Title level={3}>打印订单</Typography.Title>
           <Typography.Text type="secondary">
-            上传订单 Excel 后生成待打印记录，可预览订单和装箱单。
+            在线查看 Excel 原件，或点击“打印”预览订单和装箱单。
           </Typography.Text>
         </div>
         <Space wrap>
@@ -638,6 +650,16 @@ export default function PrintTaskListPage() {
         />
       </div>
 
+      {viewRow && viewTask && (
+        <OrderExcelViewer
+          taskId={viewTask.id}
+          label={`${viewRow.orderNo || "订单"}${(viewRow.partCount || 0) > 1 ? ` · 第${viewRow.partNo}份` : ""}`}
+          filename={viewRow.originalFileName}
+          onClose={() => setViewRow(undefined)}
+          onDownload={() => void downloadOriginal(viewRow)}
+          downloading={downloadingTaskId !== null}
+        />
+      )}
       <Modal
         open={Boolean(activeTask)}
         title={

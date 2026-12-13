@@ -1,0 +1,48 @@
+.order-excel-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.order-excel-header .ant-typography {
+  flex: 1 1 130px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: normal;
+}
+
+.order-excel-header .ant-btn:last-child {
+  margin-left: auto;
+}
+
+.order-excel-stage {
+  height: 100%;
+  position: relative;
+  overflow: hidden;
+}
+
+.order-excel-frame,
+.order-excel-frame iframe {
+  display: block;
+  height: 100%;
+  width: 100%;
+  border: none;
+}
+
+.order-excel-overlay {
+  position: absolute;
+  inset: 0;
+  background: #f5f7fa;
+  color: #475569;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+}
+
+@media (max-width: 600px) {
+  .order-excel-header { gap: 6px; font-size: 14px; }
+  .order-excel-header .ant-typography { display: none; }
+}

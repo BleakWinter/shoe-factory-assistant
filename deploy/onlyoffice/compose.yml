@@ -1,0 +1,72 @@
+name: shoe-office
+
+x-common: &common
+  restart: unless-stopped
+  networks: [office]
+  logging:
+    driver: local
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  documents:
+    <<: *common
+    container_name: shoe-onlyoffice
+    image: ${OFFICE_IMAGE:?Pin the tested ONLYOFFICE image by digest}
+    cpus: 2
+    mem_limit: 4g
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${JWT_SECRET:?Generate the shared secret on the host}
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+      ALLOW_META_IP_ADDRESS: "false"
+      WOPI_ENABLED: "false"
+      GENERATE_FONTS: "true"
+      TZ: Asia/Shanghai
+    volumes:
+      - ./fonts:/usr/share/fonts/truetype/shoe-cjk:ro
+      - data:/var/www/onlyoffice/Data
+      - storage:/var/lib/onlyoffice
+      - database:/var/lib/postgresql
+      - logs:/var/log/onlyoffice
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --max-time 8 http://127.0.0.1/healthcheck | grep -qx true"]
+      start_period: 180s
+      interval: 30s
+      timeout: 10s
+      retries: 4
+
+  files:
+    <<: *common
+    container_name: shoe-excel-files
+    image: python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
+    command: ["python", "-IB", "/app/gateway.py"]
+    cpus: 0.5
+    mem_limit: 256m
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?Generate the shared secret on the host}
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./gateway.py:/app/gateway.py:ro
+      - scratch:/tmp
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  office:
+    name: shoe-excel-private
+    external: true
+
+volumes:
+  data:
+  storage:
+  database:
+  logs:
+  scratch:
