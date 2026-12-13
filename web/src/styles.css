@@ -393,6 +393,11 @@ a {
   padding: 12px 14px;
 }
 
+.print-task-table .ant-table-thead > tr > th,
+.print-task-table .ant-table-tbody > tr > td {
+  padding-inline: 9px;
+}
+
 .data-table .ant-table-thead > tr > th {
   color: #111827;
   font-weight: 700;

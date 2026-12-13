@@ -1,4 +1,4 @@
-// Controlled original-workbook downloads; no production requests or writes.
+// Print list actions use mocked requests, including manual status changes.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -137,6 +137,11 @@ await page.route("**/api/**", async (route) => {
   if (route.request().method() !== "GET") writes.push(path);
   if (path === "/api/orders/development-options") return route.fulfill({ json: { success: true, data: [] } });
   if (path === "/api/print-tasks") return route.fulfill({ json: { success: true, data: tasks } });
+  const printed = path.match(/^\/api\/print-tasks\/(\d+)\/printed$/);
+  if (printed && route.request().method() === "PATCH") {
+    const task = tasks.find((item) => item.id === Number(printed[1]));
+    return route.fulfill({ json: { success: true, data: { ...task, status: "PRINTED" } } });
+  }
   const matched = path.match(/^\/api\/print-tasks\/(\d+)\/original$/);
   if (matched) {
     const id = Number(matched[1]);
@@ -197,6 +202,22 @@ try {
   await page.goto((process.env.WEB_URL || "http://127.0.0.1:25773") + "/tasks/order");
   await row(101).waitFor();
   assert.equal(requests.length, 0, "do not download files while rendering the table");
+  for (const id of [101, 102, 103, 104, 105]) {
+    const actions = await row(id).locator("td:last-child button").allTextContents();
+    assert.deepEqual(actions.map((label) => label.replace(/\s/g, "")), [
+      "在线查看", "下载", "追加一份", "重新上传",
+    ]);
+  }
+  const confirmFlag = (id, label) => row(id).getByRole("button", { name: "确认" + label + "已打印" });
+  const popover = page.locator(".ant-popconfirm:visible");
+  assert.equal(await row(102).getByRole("button", { name: /已打印/ }).count(), 0);
+  assert.equal(await confirmFlag(103, "订单").count(), 0);
+  assert.equal(await confirmFlag(103, "装箱单").count(), 1);
+  await confirmFlag(101, "订单").click();
+  await popover.getByText("26251 · 第1份").waitFor();
+  await popover.getByRole("button", { name: /取\s*消/ }).click();
+  await popover.waitFor({ state: "hidden" });
+  assert.deepEqual(writes, [], "cancelling a confirmation must not change status");
   await row(102).getByText("第2份", { exact: true }).waitFor();
   const statusBefore = await row(102).innerText();
   await page.screenshot({
@@ -266,9 +287,19 @@ try {
     "an abandoned request must not start a download on the next page",
   );
   assert.deepEqual(writes, [], "downloads must not generate a PDF or mark anything printed");
+  await page.goto((process.env.WEB_URL || "http://127.0.0.1:25773") + "/tasks/order");
+  for (const label of ["订单", "装箱单"]) {
+    await row(101).getByText("待打印", { exact: true }).waitFor();
+    await confirmFlag(101, label).click();
+    await popover.getByRole("button", { name: /确\s*认/ }).click();
+    await confirmFlag(101, label).waitFor({ state: "detached" });
+  }
+  await row(101).getByText("已打印", { exact: true }).waitFor();
+  assert.deepEqual(writes, ["/api/print-tasks/201/printed", "/api/print-tasks/202/printed"]);
+  assert.equal(await row(102).innerText(), statusBefore);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS real XLSX downloads and UTF-8 names, same-number parts, packing-only source, no eager or duplicate requests, loading guards, missing/empty errors, retry, unmount cancellation and unchanged print status; no writes",
+    "PASS list actions, XLSX downloads, same-number parts, packing-only source, loading guards, error handling, cancellation and separate manual print confirmations",
   );
 } finally {
   release();

@@ -1,27 +1,18 @@
 import {
-  CheckCircleOutlined,
   DownloadOutlined,
   FileExcelOutlined,
   InboxOutlined,
-  PrinterOutlined,
   ReloadOutlined,
 } from "@ant-design/icons";
-import { App, Button, Modal, Popover, Select, Space, Table, Tag, Typography, Upload } from "antd";
+import { App, Button, Popconfirm, Popover, Select, Space, Table, Tag, Typography, Upload } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { UploadProps } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { appendOrderFile, reuploadOrderFile, uploadOrderFile } from "../api/orderApi";
 import OrderExcelViewer from "../components/OrderExcelViewer";
-import {
-  fetchPrintTasks,
-  downloadPrintTaskOriginal,
-  generatePrintTaskPreview,
-  markPrintTaskPrinted,
-  regeneratePrintTaskPreview,
-} from "../api/printTaskApi";
-import PdfPreview from "../components/PdfPreview";
+import { downloadPrintTaskOriginal, fetchPrintTasks, markPrintTaskPrinted } from "../api/printTaskApi";
 import { PRINT_TYPES } from "../types/order";
-import type { PrintTask, PrintTaskStatus, PrintType } from "../types/order";
+import type { PrintTask, PrintTaskStatus } from "../types/order";
 import { formatDateTime, formatEmpty } from "../utils/format";
 
 const allowedExtensions = ["xlsx", "xls"];
@@ -106,13 +97,6 @@ function renderStyleNos(styleNos?: string[]) {
   );
 }
 
-function taskForPrintType(row: PrintTaskRow | null, printType: PrintType) {
-  if (!row) {
-    return undefined;
-  }
-  return printType === PRINT_TYPES.ORDER ? row.orderTask : row.packingTask;
-}
-
 function mergeTaskIntoRow(row: PrintTaskRow, task: PrintTask): PrintTaskRow {
   const nextRow = {
     ...row,
@@ -168,11 +152,24 @@ function buildPrintTaskRows(tasks: PrintTask[]) {
   return rows;
 }
 
-function renderPrintFlags(row: PrintTaskRow) {
+function renderPrintFlags(row: PrintTaskRow, confirmPrinted: (task: PrintTask) => Promise<void>) {
   const renderFlag = (label: string, task?: PrintTask) => {
-    const color =
-      task?.status === "PRINTED" ? "green" : task?.status === "FAILED" ? "red" : "default";
-    return <Tag color={color}>{label}</Tag>;
+    if (!task || task.status === "PRINTED" || task.status === "INVALID") {
+      return <Tag color={task?.status === "PRINTED" ? "green" : "default"} style={{ margin: 0 }}>{label}</Tag>;
+    }
+    return (
+      <Popconfirm
+        title={`确认${label}已打印？`}
+        description={`${row.orderNo || row.orderId || ""}${(row.partCount || 0) > 1 ? ` · 第${row.partNo}份` : ""}`}
+        okText="确认"
+        cancelText="取消"
+        onConfirm={() => confirmPrinted(task)}
+      >
+        <Button type="text" size="small" style={{ padding: 0 }} aria-label={`确认${label}已打印`}>
+          <Tag color={task.status === "FAILED" ? "red" : "blue"} style={{ margin: 0 }}>{label}</Tag>
+        </Button>
+      </Popconfirm>
+    );
   };
 
   return (
@@ -203,13 +200,6 @@ export default function PrintTaskListPage() {
   const [appendingOrderId, setAppendingOrderId] = useState<number | null>(null);
   const [reuploadingOrderId, setReuploadingOrderId] = useState<number | null>(null);
   const [orderNoFilter, setOrderNoFilter] = useState<string>();
-  const [activeRow, setActiveRow] = useState<PrintTaskRow | null>(null);
-  const [activeTask, setActiveTask] = useState<PrintTask | null>(null);
-  const [activePrintType, setActivePrintType] = useState<PrintType | "">("");
-  const [previewUrl, setPreviewUrl] = useState("");
-  const [previewLoading, setPreviewLoading] = useState<PrintType | "">("");
-  const [regenerating, setRegenerating] = useState(false);
-  const [markingPrinted, setMarkingPrinted] = useState<PrintType | "">("");
   const [downloadingTaskId, setDownloadingTaskId] = useState<number | null>(null);
   const [viewRow, setViewRow] = useState<PrintTaskRow>();
   const viewTask = viewRow?.orderTask || viewRow?.packingTask;
@@ -393,94 +383,15 @@ export default function PrintTaskListPage() {
     [rows, orderNoFilter],
   );
 
-  const updateTaskCache = (nextTask: PrintTask) => {
-    setTasks((prev) => prev.map((task) => (task.id === nextTask.id ? nextTask : task)));
-    setActiveTask((current) => (current && current.id === nextTask.id ? nextTask : current));
-    setActiveRow((current) => (current ? mergeTaskIntoRow(current, nextTask) : current));
-  };
-
-  const requestPreview = async (task: PrintTask) => {
-    setActiveTask(task);
-    setActivePrintType(task.printType);
-    setPreviewUrl(task.previewUrl || "");
-    setPreviewLoading(task.printType);
+  const confirmPrinted = useCallback(async (task: PrintTask) => {
     try {
-      const preview = await generatePrintTaskPreview(task.id);
-      setPreviewUrl(preview.previewUrl);
-      updateTaskCache({ ...task, previewUrl: preview.previewUrl });
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : "PDF 预览生成失败");
-      await loadTasks();
-    } finally {
-      setPreviewLoading("");
-    }
-  };
-
-  const openPrintModal = (row: PrintTaskRow) => {
-    const defaultTask = row.orderTask || row.packingTask;
-    setActiveRow(row);
-    if (!defaultTask) {
-      setActiveTask(null);
-      setActivePrintType("");
-      setPreviewUrl("");
-      return;
-    }
-    void requestPreview(defaultTask);
-  };
-
-  const closePrintModal = () => {
-    setActiveRow(null);
-    setActiveTask(null);
-    setActivePrintType("");
-    setPreviewUrl("");
-    setPreviewLoading("");
-    setRegenerating(false);
-    setMarkingPrinted("");
-  };
-
-  const loadPreview = async (printType: PrintType) => {
-    const task = taskForPrintType(activeRow, printType);
-    if (!task) {
-      message.warning(`${printType === PRINT_TYPES.ORDER ? "订单" : "装箱单"}任务未生成`);
-      return;
-    }
-    await requestPreview(task);
-  };
-
-  const regeneratePreview = async () => {
-    if (!activeTask) {
-      return;
-    }
-    setRegenerating(true);
-    try {
-      const preview = await regeneratePrintTaskPreview(activeTask.id);
-      setPreviewUrl(preview.previewUrl);
-      updateTaskCache({ ...activeTask, previewUrl: preview.previewUrl });
-      message.success("PDF 已重新生成");
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : "PDF 重新生成失败");
-      await loadTasks();
-    } finally {
-      setRegenerating(false);
-    }
-  };
-
-  const markPrinted = async (printType: PrintType) => {
-    const task = taskForPrintType(activeRow, printType);
-    if (!task) {
-      return;
-    }
-    setMarkingPrinted(printType);
-    try {
-      const nextTask = await markPrintTaskPrinted(task.id);
-      updateTaskCache(nextTask);
-      message.success(`${printType === PRINT_TYPES.ORDER ? "订单" : "装箱单"}已标记为已打印`);
+      const updated = await markPrintTaskPrinted(task.id);
+      setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      message.success(`${task.printType === PRINT_TYPES.ORDER ? "订单" : "装箱单"}已标记为已打印`);
     } catch (error) {
       message.error(error instanceof Error ? error.message : "标记已打印失败");
-    } finally {
-      setMarkingPrinted("");
     }
-  };
+  }, [message]);
 
   const columns = useMemo<ColumnsType<PrintTaskRow>>(
     // 表格列定义固定，用 useMemo 避免每次状态变化都重建。
@@ -488,7 +399,7 @@ export default function PrintTaskListPage() {
       {
         title: "订单流水号",
         dataIndex: "orderNo",
-        width: 150,
+        width: 134,
         render: (value, record) => (
           <Space size={6}>
             <span>{formatEmpty(value)}</span>
@@ -499,48 +410,41 @@ export default function PrintTaskListPage() {
       {
         title: "开发编号",
         dataIndex: "styleNos",
-        width: 170,
+        width: 152,
         render: renderStyleNos,
       },
       {
         title: "订单总对数",
         dataIndex: "totalPairs",
-        width: 120,
+        width: 94,
         align: "right",
         render: formatEmpty,
       },
       {
         title: "状态",
         key: "status",
-        width: 110,
+        width: 76,
         render: (_, record) => renderTaskStatus(getRowStatus(record)),
       },
       {
         title: "打印确认",
         key: "printedFlags",
-        width: 150,
-        render: (_, record) => renderPrintFlags(record),
+        width: 124,
+        render: (_, record) => renderPrintFlags(record, confirmPrinted),
       },
       {
         title: "上传时间",
         dataIndex: "createdAt",
-        width: 170,
+        width: 140,
         render: formatDateTime,
       },
       {
         title: "操作",
         key: "actions",
-        width: 450,
+        width: 350,
         fixed: "right",
         render: (_, record) => (
           <Space size={6}>
-            <Button
-              type="primary"
-              icon={<PrinterOutlined />}
-              onClick={() => openPrintModal(record)}
-            >
-              打印
-            </Button>
             <Button
               icon={<FileExcelOutlined style={{ color: "#13834e" }} />}
               disabled={!(record.orderTask || record.packingTask) || uploading ||
@@ -597,7 +501,7 @@ export default function PrintTaskListPage() {
         ),
       },
     ],
-    [appendingOrderId, buildAppendProps, buildReuploadProps, reuploadingOrderId, uploading, downloadingTaskId, downloadOriginal],
+    [appendingOrderId, buildAppendProps, buildReuploadProps, reuploadingOrderId, uploading, downloadingTaskId, downloadOriginal, confirmPrinted],
   );
 
   return (
@@ -606,7 +510,7 @@ export default function PrintTaskListPage() {
         <div>
           <Typography.Title level={3}>打印订单</Typography.Title>
           <Typography.Text type="secondary">
-            在线查看 Excel 原件，或点击“打印”预览订单和装箱单。
+            点「在线查看」选择工作表并打印，打印后点「订单」或「装箱单」确认。
           </Typography.Text>
         </div>
         <Space wrap>
@@ -645,8 +549,8 @@ export default function PrintTaskListPage() {
           columns={columns}
           dataSource={filteredRows}
           pagination={{ pageSize: 20, showSizeChanger: false }}
-          scroll={{ x: 1300 }}
-          className="data-table"
+          scroll={{ x: 1070 }}
+          className="data-table print-task-table"
         />
       </div>
 
@@ -660,76 +564,6 @@ export default function PrintTaskListPage() {
           downloading={downloadingTaskId !== null}
         />
       )}
-      <Modal
-        open={Boolean(activeTask)}
-        title={
-          activeRow ? `打印预览：${activeRow.orderNo || activeRow.orderId || ""}` : "打印预览"
-        }
-        onCancel={closePrintModal}
-        width={1120}
-        footer={null}
-        destroyOnClose
-      >
-        <div className="print-modal-body">
-          <Space wrap className="print-options">
-            <Button
-              type={activePrintType === PRINT_TYPES.ORDER ? "primary" : "default"}
-              loading={previewLoading === PRINT_TYPES.ORDER}
-              disabled={!activeRow?.orderTask}
-              onClick={() => void loadPreview(PRINT_TYPES.ORDER)}
-            >
-              订单
-            </Button>
-            <Button
-              type={activePrintType === PRINT_TYPES.PACKING ? "primary" : "default"}
-              loading={previewLoading === PRINT_TYPES.PACKING}
-              disabled={!activeRow?.packingTask}
-              onClick={() => void loadPreview(PRINT_TYPES.PACKING)}
-            >
-              装箱单
-            </Button>
-            <Button
-              danger
-              icon={<ReloadOutlined />}
-              disabled={!activeTask || !previewUrl || Boolean(previewLoading)}
-              loading={regenerating}
-              onClick={() => void regeneratePreview()}
-            >
-              重新生成
-            </Button>
-            <Button
-              icon={<CheckCircleOutlined />}
-              disabled={
-                activePrintType !== PRINT_TYPES.ORDER ||
-                !previewUrl ||
-                Boolean(previewLoading) ||
-                activeRow?.orderTask?.status === "PRINTED"
-              }
-              loading={markingPrinted === PRINT_TYPES.ORDER}
-              onClick={() => void markPrinted(PRINT_TYPES.ORDER)}
-            >
-              订单已打印
-            </Button>
-            <Button
-              icon={<CheckCircleOutlined />}
-              disabled={
-                activePrintType !== PRINT_TYPES.PACKING ||
-                !previewUrl ||
-                Boolean(previewLoading) ||
-                activeRow?.packingTask?.status === "PRINTED"
-              }
-              loading={markingPrinted === PRINT_TYPES.PACKING}
-              onClick={() => void markPrinted(PRINT_TYPES.PACKING)}
-            >
-              装箱单已打印
-            </Button>
-            <Typography.Text type="secondary">
-              生成预览后，使用 PDF 预览窗口里的打印功能即可。
-            </Typography.Text>
-          </Space>
-          <PdfPreview url={previewUrl} />
-        </div>
-      </Modal>
     </div>
   );
 }
