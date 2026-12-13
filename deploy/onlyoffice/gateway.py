@@ -1,4 +1,4 @@
-"""Issue short-lived, read-only ONLYOFFICE sessions for archived print tasks."""
+"""Serve immutable originals to ONLYOFFICE viewers and disposable print sessions."""
 import base64
 import hashlib
 import hmac
@@ -18,6 +18,8 @@ from urllib.parse import unquote
 MAX_SIZE = 120 * 1024 * 1024
 LIFETIME = 15 * 60
 CONFIG = re.compile(r"/api/print-tasks/([1-9][0-9]{0,18})/office-view")
+LAYOUT = re.compile(r"/api/print-tasks/([1-9][0-9]{0,18})/office-layout")
+DISCARD = re.compile(r"/discard/(shoe-layout-[1-9][0-9]{0,18}-[a-f0-9]{32})/([a-f0-9]{64})")
 SOURCE = re.compile(r"/source/([1-9][0-9]{0,18})/([a-f0-9]{64})/([0-9]{10})/([a-f0-9]{64})/order\.(xlsx?)")
 TYPES = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -46,7 +48,11 @@ def signature(secret, task, digest, expires, ext):
     return hmac.new(secret, data, "sha256").hexdigest()
 
 
-def configuration(secret, task, name, ext, digest):
+def discard_signature(secret, key):
+    return hmac.new(secret, f"discard:{key}".encode(), "sha256").hexdigest()
+
+
+def configuration(secret, task, name, ext, digest, *, layout=False, if_match=None):
     now = int(time.time())
     expires = now + LIFETIME
     mac = signature(secret, task, digest, expires, ext)
@@ -69,6 +75,20 @@ def configuration(secret, task, name, ext, digest):
                               "help": False, "feedback": False, "compactHeader": True},
         },
     }
+    if layout:
+        doc = config["document"]
+        if if_match != f'"{doc["key"]}"':
+            raise ViewError(412, "原文件版本已变化，请返回列表重新打开")
+        # A fresh key keeps changes out of the viewer cache and every other session.
+        key = f"shoe-layout-{task}-{secrets.token_hex(16)}"
+        doc["key"] = key
+        doc["title"] = f"临时打印副本-{task}.{ext}"
+        doc["permissions"].update(edit=True, chat=False)
+        editor = config["editorConfig"]
+        editor["mode"] = "edit"
+        editor["user"] = {"id": "layout-" + secrets.token_hex(10), "name": "临时打印"}
+        editor["callbackUrl"] = f"http://shoe-excel-files:8080/discard/{key}/{discard_signature(secret, key)}"
+        editor["customization"].update(forcesave=False, autosave=False, compactToolbar=True)
     config["token"] = token(secret, {**config, "iat": now, "exp": expires})
     return config
 
@@ -143,6 +163,19 @@ class Viewer(BaseHTTPRequestHandler):
             file.seek(0)
             shutil.copyfileobj(file, self.wfile)
 
+    def do_POST(self):
+        # Internal acknowledgement only. Never open a callback URL or store any changes.
+        self.close_connection = True
+        match = DISCARD.fullmatch(self.path)
+        if not match or not hmac.compare_digest(match[2], discard_signature(self.server.secret, match[1])):
+            return self.json(404, {"error": 1})
+        length = self.headers.get("Content-Length", "0")
+        if not re.fullmatch(r"[0-9]{1,7}", length) or int(length) > 1024 * 1024:
+            return self.json(413, {"error": 1})
+        self.connection.settimeout(10)
+        self.rfile.read(int(length))
+        self.json(200, {"error": 0})
+
     def do_GET(self):
         if self.path == "/health":
             return self.json(200, {"ready": True})
@@ -150,10 +183,12 @@ class Viewer(BaseHTTPRequestHandler):
             return self.json(503, {"message": "在线查看繁忙，请稍后重试"})
         try:
             config = CONFIG.fullmatch(self.path)
+            layout = LAYOUT.fullmatch(self.path)
             source = SOURCE.fullmatch(self.path)
-            if config:
-                task = config[1]
-                self.json(200, configuration(self.server.secret, task, *original(task)))
+            if config or layout:
+                task = (config or layout)[1]
+                self.json(200, configuration(self.server.secret, task, *original(task),
+                                             layout=bool(layout), if_match=self.headers.get("If-Match")))
             elif source:
                 self.source(*source.groups())
             else:

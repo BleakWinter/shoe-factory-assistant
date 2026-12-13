@@ -16,6 +16,10 @@
   margin-left: auto;
 }
 
+.order-excel-header .order-excel-layout-tip {
+  color: #874d00;
+}
+
 .order-excel-stage {
   height: 100%;
   position: relative;
@@ -44,5 +48,5 @@
 
 @media (max-width: 600px) {
   .order-excel-header { gap: 6px; font-size: 14px; }
-  .order-excel-header .ant-typography { display: none; }
+  .order-excel-header .ant-typography:not(.order-excel-layout-tip) { display: none; }
 }
