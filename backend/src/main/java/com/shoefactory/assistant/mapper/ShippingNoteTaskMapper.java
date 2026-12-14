@@ -8,6 +8,9 @@ import org.apache.ibatis.annotations.Select;
 import java.util.List;
 
 public interface ShippingNoteTaskMapper extends BaseMapper<ShippingNoteTask> {
+    @Select("SELECT * FROM shipping_note_task WHERE id = #{id} FOR UPDATE")
+    ShippingNoteTask selectForUpdate(Long id);
+
     @Select("""
         <script>
         SELECT t.* FROM shipping_note_task t

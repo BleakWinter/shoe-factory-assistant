@@ -11,6 +11,10 @@ public class ShippingNoteTaskResponse {
     private Long id;
     private Long receivingRecordId;
     private List<Long> receivingRecordIds;
+    private boolean fromReceiving;
+    private boolean voided;
+    private int returnedItemCount;
+    private List<ReceivingDtos.Rework> reworks = List.of();
     private String taskNo;
     private String printNo;
     private String recipientName;
@@ -26,6 +30,8 @@ public class ShippingNoteTaskResponse {
     public static ShippingNoteTaskResponse from(ShippingNoteTask task, List<ShippingNoteItemRequest> items) {
         ShippingNoteTaskResponse response = new ShippingNoteTaskResponse();
         response.setId(task.getId());
+        response.fromReceiving = Integer.valueOf(4).equals(task.getSourceType());
+        response.voided = response.fromReceiving && Integer.valueOf(0).equals(task.getItemCount());
         response.setTaskNo(task.getTaskNo());
         response.setPrintNo(task.getTaskNo());
         response.setRecipientName(task.getRecipientName());
@@ -41,6 +47,15 @@ public class ShippingNoteTaskResponse {
     }
 
     public Long getId() { return id; }
+    public boolean isFromReceiving() { return fromReceiving; }
+    public boolean isVoided() { return voided; }
+    public List<ReceivingDtos.Rework> getReworks() { return reworks; }
+    public void setReworks(List<ReceivingDtos.Rework> value) {
+        reworks = value;
+        returnedItemCount = value.size();
+    }
+    public int getReturnedItemCount() { return returnedItemCount; }
+    public void setReturnedItemCount(int value) { returnedItemCount = value; }
     public void setId(Long id) { this.id = id; }
     public Long getReceivingRecordId() { return receivingRecordId; }
     public void setReceivingRecordId(Long value) { receivingRecordId=value; }

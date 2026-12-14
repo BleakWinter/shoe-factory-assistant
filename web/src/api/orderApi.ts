@@ -74,6 +74,11 @@ export async function appendOrderFile(orderId: number, file: File) {
   return data;
 }
 
+export async function fetchOrderById(orderId: number) {
+  const { data } = await request.get<OrderRecord>(`/orders/${orderId}`);
+  return data;
+}
+
 export async function fetchOrders(params: OrderRecordQueryParams) {
   // /orders 返回 order_record 主表分页数据。
   const { data } = await request.get<

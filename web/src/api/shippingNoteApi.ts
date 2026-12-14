@@ -65,6 +65,13 @@ export async function deleteShippingNoteTask(id: number) {
   await request.delete(`/shipping-note-tasks/${id}`);
 }
 
+export async function returnShippingLine(id: number, sourceDetailId: number, expectedItemCount: number, reason: string) {
+  const { data } = await request.post<ShippingNoteTask>(`/shipping-note-tasks/${id}/rework`, {
+    sourceDetailId, expectedItemCount, reason,
+  });
+  return data;
+}
+
 export const createShippingNote = createShippingNoteTask;
 export const fetchShippingNotes = fetchShippingNoteTasks as (params: ShippingNoteQueryParams) => Promise<PageResponse<ShippingNoteTask>>;
 

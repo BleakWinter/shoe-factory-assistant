@@ -9,7 +9,8 @@ import {
 import { App, Button, Checkbox, Modal, Pagination, Radio, Select, Space, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { batchRecordPrintProcess, fetchOrderDetails, fetchOrderPackingDetails, fetchOrders } from "../api/orderApi";
+import { useSearchParams } from "react-router-dom";
+import { batchRecordPrintProcess, fetchOrderById, fetchOrderDetails, fetchOrderPackingDetails, fetchOrders } from "../api/orderApi";
 import { fetchStyleConfigs } from "../api/styleConfigApi";
 import type { OrderPackingDetail, OrderRecord, OrderRecordDetail } from "../types/order";
 import type { StyleConfig } from "../types/styleConfig";
@@ -710,6 +711,24 @@ function applyPrintPageSize(format: PrintFormatKey) {
 }
 
 export default function PrintSelectionPage({ title }: PrintSelectionPageProps) {
+  const [params, setParams] = useSearchParams();
+  const orderId = Number(params.get("orderId"));
+  const detailId = Number(params.get("detailId"));
+  const reprint = Number.isSafeInteger(orderId) && orderId > 0 && Number.isSafeInteger(detailId) && detailId > 0;
+  return <PrintWorkbench
+    key={reprint ? `${orderId}-${detailId}` : "all"}
+    title={title}
+    reprintOrderId={reprint ? orderId : undefined}
+    reprintDetailId={reprint ? detailId : undefined}
+    clearReprint={() => setParams({})}
+  />;
+}
+
+function PrintWorkbench({ title, reprintOrderId, reprintDetailId, clearReprint }: PrintSelectionPageProps & {
+  reprintOrderId?: number;
+  reprintDetailId?: number;
+  clearReprint: () => void;
+}) {
   const { message } = App.useApp();
   const printTargetTitle = title.replace(/^打印/, "");
   const printFormatTarget = getPrintFormatTarget(title);
@@ -732,6 +751,10 @@ export default function PrintSelectionPage({ title }: PrintSelectionPageProps) {
   const loadOrders = useCallback(async () => {
     setOrderLoading(true);
     try {
+      if (reprintOrderId) {
+        setOrders([await fetchOrderById(reprintOrderId)]);
+        return;
+      }
       const page = await fetchOrders({
         sourceType: 1,
         page: 1,
@@ -745,7 +768,7 @@ export default function PrintSelectionPage({ title }: PrintSelectionPageProps) {
     } finally {
       setOrderLoading(false);
     }
-  }, [hideFinishedOrders, message, processType]);
+  }, [hideFinishedOrders, message, processType, reprintOrderId]);
 
   useEffect(() => { loadOrders(); }, [loadOrders]);
   useEffect(() => { setSelectedPrintFormat(getDefaultPrintFormat(title)); }, [title]);
@@ -852,16 +875,24 @@ export default function PrintSelectionPage({ title }: PrintSelectionPageProps) {
     }
   }, [message, packingDetailsMap, printFormatTarget, styleConfigsMap]);
 
+  const printableDetails = useCallback(async (orderId: number) => {
+    const all = await fetchOrderDetails(orderId);
+    if (!reprintDetailId) return all;
+    // The details endpoint may include other batches with the same order number.
+    return all.filter(detail => detail.id === reprintDetailId && detail.orderId === orderId);
+  }, [reprintDetailId]);
+
   const loadOrderDetails = useCallback(async (orderId: number) => {
     if (detailsMap.has(orderId)) return;
     try {
-      const details = await fetchOrderDetails(orderId);
+      const details = await printableDetails(orderId);
+      if (reprintDetailId && !details.length) message.warning("未找到原退回款，请核对订单明细");
       setDetailsMap(prev => new Map(prev).set(orderId, details));
       void refreshOuterEligibility(orderId, details);
     } catch (error) {
       message.error(error instanceof Error ? error.message : "明细加载失败");
     }
-  }, [detailsMap, message, refreshOuterEligibility]);
+  }, [detailsMap, message, refreshOuterEligibility, printableDetails, reprintDetailId]);
 
   const selectOrder = useCallback((orderId: number, options?: { keepSelection?: boolean }) => {
     setSelectedOrderId(orderId);
@@ -979,6 +1010,15 @@ export default function PrintSelectionPage({ title }: PrintSelectionPageProps) {
     )
   ), [currentStyleGroups, selectedDetailIds]);
 
+  const preselected = useRef(false);
+  useEffect(() => {
+    if (!reprintDetailId || preselected.current) return;
+    const group = currentStyleGroups.find(item => item.id === reprintDetailId);
+    if (!group || getGroupPrintEligibility(group).disabled) return;
+    preselected.current = true;
+    setSelectedDetailIds(new Set([reprintDetailId]));
+  }, [currentStyleGroups, getGroupPrintEligibility, reprintDetailId]);
+
   const printableSelectedGroups = useMemo(() => (
     selectedGroups.filter(group => !getGroupPrintEligibility(group).disabled)
   ), [getGroupPrintEligibility, selectedGroups]);
@@ -1035,7 +1075,7 @@ export default function PrintSelectionPage({ title }: PrintSelectionPageProps) {
       // 明细接口按流水号返回全部追加份数，因此只需刷新当前订单组一次。
       // 不能按每个子订单 ID 分别缓存同一整组明细，否则打印内容会按份数重复。
       if (selectedOrderId !== undefined) {
-        const details = await fetchOrderDetails(selectedOrderId);
+        const details = await printableDetails(selectedOrderId);
         setDetailsMap(prev => new Map(prev).set(selectedOrderId, details));
       }
     } catch (error) {
@@ -1210,12 +1250,17 @@ export default function PrintSelectionPage({ title }: PrintSelectionPageProps) {
             <div className="print-order-section-heading">
               <Typography.Text strong>订单流水号</Typography.Text>
               <Space size={12} wrap>
-                <Checkbox
+                {reprintDetailId ? (
+                  <Space>
+                    <Tag color="orange">退回重做 · 仅补打本款</Tag>
+                    <Button type="link" size="small" onClick={clearReprint}>查看全部订单</Button>
+                  </Space>
+                ) : <Checkbox
                   checked={hideFinishedOrders}
                   onChange={(event) => setHideFinishedOrders(event.target.checked)}
                 >
                   只显示未全部打印
-                </Checkbox>
+                </Checkbox>}
                 {selectedOrder ? (
                   <Typography.Text type="secondary">{selectedOrder.orderNo || selectedOrder.id}</Typography.Text>
                 ) : null}

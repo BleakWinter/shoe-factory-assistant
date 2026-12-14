@@ -8,13 +8,15 @@ interface RecordViewProps {
   mode: "detail" | "result";
   cancelling: boolean;
   onCancel: () => void;
+  onGoReceiving: (orderNo: string) => void;
 }
 
 type ShippingFilter = "all" | "shipped" | "unshipped";
 
-export function RecordView({ record, mode, cancelling, onCancel }: RecordViewProps) {
+export function RecordView({ record, mode, cancelling, onCancel, onGoReceiving }: RecordViewProps) {
   const [filter, setFilter] = useState<ShippingFilter>("all");
   const cancelled = record.status === "已取消";
+  const returned = cancelled && !!record.reworks?.length && !record.boxCount;
   const { shippedLineCount, unshippedLineCount } = record;
   const filters = [
     ["all", "全部", shippedLineCount + unshippedLineCount],
@@ -70,7 +72,7 @@ export function RecordView({ record, mode, cancelling, onCancel }: RecordViewPro
         <div className="card">
           <div className="row">
             <span className="orderno record-no">{record.no}</span>
-            <Tag tone={cancelled ? "gray" : "blue"}>{record.status}</Tag>
+            <Tag tone={cancelled ? "gray" : "blue"}>{returned ? "全部退回" : record.status}</Tag>
           </div>
           <div className="meta">
             {record.time} · {record.boxCount} 箱 · {record.pairs} 双 · {record.orders.length} 个订单
@@ -83,7 +85,24 @@ export function RecordView({ record, mode, cancelling, onCancel }: RecordViewPro
         </div>
       )}
 
-      {cancelled ? (
+      {record.reworks?.map((row) => (
+        <div className="card" key={row.detailId} style={{ overflowWrap: "anywhere" }}>
+          <div className="row">
+            <strong>{row.orderNo} · {row.developmentNo}</strong>
+            <Tag tone="red">问题款 · 已退回重做</Tag>
+          </div>
+          <div className="meta">本批退回 {row.cartonNos.length} 箱 · {row.pairs} 双，已从实收扣除</div>
+          <div className="meta">箱号 {row.cartonNos.join("、")}</div>
+          {row.reason && <div className="meta">退回原因　{row.reason}</div>}
+          <div className="meta small muted">原出货单 {row.taskNo}</div>
+          <button type="button" className="btn sm block" style={{ marginTop: 10 }}
+            onClick={() => onGoReceiving(row.orderNo)}>去收货页</button>
+        </div>
+      ))}
+
+      {returned ? (
+        <div className="hintcard">本批已全部退回，重做后请重新收货。</div>
+      ) : cancelled ? (
         <div className="hintcard">
           这张收货记录已取消。以下保留取消前的内容，不再计入当前收货数量。
         </div>
@@ -101,7 +120,7 @@ export function RecordView({ record, mode, cancelling, onCancel }: RecordViewPro
           </button>
           <div className="meta small muted record-tip">
             {record.cancellable === false
-              ? "已有关联出货单，请先在 PC 处理对应出货单。"
+              ? "已关联出货单。如有问题款，请在电脑的出货单明细中选择「退回重做」。"
               : "误收时可取消整张记录，本次箱子恢复为未收，记录保留。"}
           </div>
         </div>

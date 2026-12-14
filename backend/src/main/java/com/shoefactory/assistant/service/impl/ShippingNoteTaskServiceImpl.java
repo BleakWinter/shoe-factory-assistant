@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shoefactory.assistant.common.BusinessException;
 import com.shoefactory.assistant.dto.PageResponse;
+import com.shoefactory.assistant.dto.ReceivingDtos.ReworkRequest;
 import com.shoefactory.assistant.dto.ShippingNoteCreateRequest;
 import com.shoefactory.assistant.dto.ShippingNoteGeneratedSummaryResponse;
 import com.shoefactory.assistant.dto.ShippingNoteItemRequest;
@@ -158,20 +159,30 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
         Page<ShippingNoteTask> pageRequest = new Page<>(Math.max(1, page), Math.min(Math.max(1, size), 100));
         LambdaQueryWrapper<ShippingNoteTask> wrapper = new LambdaQueryWrapper<ShippingNoteTask>()
                 .ne(ShippingNoteTask::getSourceType, 3)
-                .like(hasText(orderNo), ShippingNoteTask::getInvoiceNos, orderNo)
-                .like(hasText(developmentNo), ShippingNoteTask::getDevelopmentNos, developmentNo)
+                .and(hasText(orderNo), q -> q.like(ShippingNoteTask::getInvoiceNos, orderNo)
+                        .or().apply(returnedBoxMatches("order_no"), "%" + orderNo + "%"))
+                .and(hasText(developmentNo), q -> q.like(ShippingNoteTask::getDevelopmentNos, developmentNo)
+                        .or().apply(returnedBoxMatches("development_no"), "%" + developmentNo + "%"))
                 .ge(startDate != null, ShippingNoteTask::getShippingDate, startDate)
                 .le(endDate != null, ShippingNoteTask::getShippingDate, endDate)
                 .orderByDesc(ShippingNoteTask::getCreatedAt);
         Page<ShippingNoteTask> resultPage = shippingNoteTaskMapper.selectPage(pageRequest, wrapper);
+        var returnedCounts = receiving.returnedItemCounts(resultPage.getRecords().stream()
+                .filter(t -> Integer.valueOf(4).equals(t.getSourceType())).map(ShippingNoteTask::getId).toList());
         List<ShippingNoteTaskResponse> records = resultPage.getRecords().stream()
                 .map(task -> {
                     var response=ShippingNoteTaskResponse.from(task,List.of());
+                    response.setReturnedItemCount(returnedCounts.getOrDefault(task.getId(), 0));
                     if(Integer.valueOf(4).equals(task.getSourceType())) { response.setReceivingRecordId(receiving.recordForTask(task.getId())); response.setReceivingRecordIds(receiving.recordsForTask(task.getId())); }
                     return response;
                 })
                 .toList();
         return PageResponse.from(resultPage, records);
+    }
+
+    private static String returnedBoxMatches(String column) {
+        return "EXISTS (SELECT 1 FROM receiving_rework_box w JOIN receiving_record_box b ON b.id=w.box_id " +
+                "WHERE w.shipping_note_task_id=shipping_note_task.id AND b." + column + " LIKE {0})";
     }
 
     @Override
@@ -247,10 +258,7 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public ShippingNoteTaskResponse updateShippingNoteTask(Long id, ShippingNoteUpdateRequest request) {
-        ShippingNoteTask task = shippingNoteTaskMapper.selectById(id);
-        if (task == null) {
-            throw new BusinessException("出货单任务不存在: " + id);
-        }
+        ShippingNoteTask task = lockActiveTask(id);
         if (Integer.valueOf(3).equals(task.getSourceType())) throw new BusinessException("手工出货记录不能从打印任务修改");
         boolean changed = false;
         if (hasText(request.getRecipientName()) && !request.getRecipientName().equals(task.getRecipientName())) {
@@ -270,7 +278,7 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
                     var existing=shippingNoteTaskItemMapper.selectList(new LambdaQueryWrapper<ShippingNoteTaskItem>().eq(ShippingNoteTaskItem::getTaskId,id))
                             .stream().map(ShippingNoteTaskItem::getSourceDetailId).collect(Collectors.toSet());
                     if(!existing.equals(selectedOrderDetails.stream().map(OrderRecordDetail::getId).collect(Collectors.toSet())))
-                        throw new BusinessException("收货开出的出货单不可更换款明细；请删除后重新勾选开单");
+                        throw new BusinessException("收货开单不能直接更换款明细，需返工请在出货单明细中选择退回重做");
                 } else receiving.checkManualShipping(selectedOrderDetails);
             }
             Map<Long, OrderRecord> orderMap = loadOrdersByOrderDetails(selectedOrderDetails);
@@ -295,13 +303,64 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
         return buildFullResponse(task);
     }
 
+    private ShippingNoteTask lockActiveTask(Long id) {
+        var task = shippingNoteTaskMapper.selectForUpdate(id);
+        if (task == null) throw new BusinessException("出货单任务不存在: " + id);
+        if (Integer.valueOf(4).equals(task.getSourceType()) && Integer.valueOf(0).equals(task.getItemCount()))
+            throw new BusinessException("这张出货单已全部退回，仅保留明细供核对");
+        return task;
+    }
+
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ShippingNoteTaskResponse returnForRework(Long id, ReworkRequest request) {
+        var task = lockActiveTask(id);
+        if (!Integer.valueOf(4).equals(task.getSourceType()))
+            throw new BusinessException("只有从收货记录开出的出货单可以退回重做");
+        var items = shippingNoteTaskItemMapper.selectList(new LambdaQueryWrapper<ShippingNoteTaskItem>()
+                .eq(ShippingNoteTaskItem::getTaskId, id)
+                .orderByAsc(ShippingNoteTaskItem::getLineNo, ShippingNoteTaskItem::getId));
+        if (items.size() != request.expectedItemCount() || items.size() != task.getItemCount())
+            throw new BusinessException("出货单明细已变化，请刷新后重新确认");
+        var item = items.stream().filter(i -> request.sourceDetailId().equals(i.getSourceDetailId()))
+                .findFirst().orElseThrow(() -> new BusinessException("所选款不在这张出货单中或已退回"));
+        if (items.stream().anyMatch(i -> i.getOrderId() == null))
+            throw new BusinessException("出货明细缺少原订单，请先核对");
+        receiving.lockOrders(items.stream().map(ShippingNoteTaskItem::getOrderId).distinct().toList());
+        var details = loadOrderDetailsByTaskItems(items);
+        var detail = details.get(item.getSourceDetailId());
+        if (!Objects.equals(item.getOrderId(), detail.getOrderId()))
+            throw new BusinessException("出货单与订单明细不一致，请先核对");
+
+        shippingNoteTaskItemMapper.deleteById(item.getId());
+        receiving.releaseForRework(task, detail, request.reason());
+        clearUnreferencedShippingPrintProcesses(List.of(detail.getId()));
+        var remaining = items.stream().filter(i -> !i.getId().equals(item.getId())).toList();
+        for (int i = 0; i < remaining.size(); i++) {
+            var row = remaining.get(i);
+            if (row.getLineNo() == i + 1) continue;
+            row.setLineNo(i + 1);
+            shippingNoteTaskItemMapper.updateById(row);
+        }
+        var active = remaining.stream().map(i -> details.get(i.getSourceDetailId())).toList();
+        updateTaskSummary(task, active, loadOrdersByOrderDetails(active));
+        if (active.isEmpty()) {
+            // Keep a fully returned note identifiable in the list even though its shipment totals are zero.
+            var history = receiving.taskReworks(id);
+            task.setInvoiceNos(history.stream().map(r -> cleanText(r.orderNo()))
+                    .filter(Objects::nonNull).distinct().collect(Collectors.joining(",")));
+            task.setDevelopmentNos(history.stream().map(r -> cleanText(r.developmentNo()))
+                    .filter(Objects::nonNull).distinct().collect(Collectors.joining(",")));
+        }
+        task.setUpdatedAt(LocalDateTime.now());
+        shippingNoteTaskMapper.updateById(task);
+        return buildFullResponse(task);
+    }
+
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deleteShippingNoteTask(Long id) {
-        ShippingNoteTask task = shippingNoteTaskMapper.selectById(id);
-        if (task == null) {
-            throw new BusinessException("出货单任务不存在: " + id);
-        }
+        ShippingNoteTask task = lockActiveTask(id);
         if (Integer.valueOf(3).equals(task.getSourceType())) {
             throw new BusinessException("手工出货记录不能从打印任务删除");
         }
@@ -373,10 +432,6 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
                         .orderByAsc(ShippingNoteTaskItem::getLineNo)
                         .orderByAsc(ShippingNoteTaskItem::getId)
         );
-        if (taskItems.isEmpty()) {
-            return ShippingNoteTaskResponse.from(task, List.of());
-        }
-
         Map<Long, OrderRecordDetail> orderDetailMap = loadOrderDetailsByTaskItems(taskItems);
         Map<Long, OrderRecord> orderMap = loadOrdersByOrderDetails(orderDetailMap.values());
         Map<Long, List<OrderPackingDetail>> packingDetailsByOrderId = loadPackingDetailsByOrderDetails(orderDetailMap.values());
@@ -389,7 +444,11 @@ public class ShippingNoteTaskServiceImpl implements ShippingNoteTaskService {
                 ))
                 .toList();
         var response=ShippingNoteTaskResponse.from(task,responseItems);
-        if(Integer.valueOf(4).equals(task.getSourceType())) { response.setReceivingRecordId(receiving.recordForTask(taskId)); response.setReceivingRecordIds(receiving.recordsForTask(taskId)); }
+        if (response.isFromReceiving()) {
+            response.setReceivingRecordId(receiving.recordForTask(taskId));
+            response.setReceivingRecordIds(receiving.recordsForTask(taskId));
+            response.setReworks(receiving.taskReworks(taskId));
+        }
         return response;
     }
 

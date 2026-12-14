@@ -215,6 +215,9 @@ export function OrderDetailPage({
                   </div>
                   <div className="meta">
                     {record.time} · {record.boxCount} 箱 · {record.pairs} 双
+                    {record.reworks?.some(row => row.orderId === order.id) && (
+                      <span className="red"> · 有问题款退回重做</span>
+                    )}
                     {record.shortCount ? (
                       <span className="red"> · 未满 {record.shortCount} 箱</span>
                     ) : null}

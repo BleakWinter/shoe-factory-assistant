@@ -26,8 +26,10 @@ import {
   fetchShippingNoteGeneratedSummary,
   fetchShippingNoteTask,
   fetchShippingNoteTasks,
+  returnShippingLine,
   updateShippingNoteTask,
 } from "../api/shippingNoteApi";
+import ReworkHistory from "../components/ReworkHistory";
 import ShippingNoteSheet, {
   countShippingNoteRows,
   getShippingNotePageCount,
@@ -340,7 +342,7 @@ export default function ShippingNotePrintPage() {
   const [taskActionLoadingId, setTaskActionLoadingId] = useState<number>();
   const [deletingTaskId, setDeletingTaskId] = useState<number>();
 
-  const receivingLocked = Boolean(recordSource || editTask?.receivingRecordId || editTask?.receivingRecordIds?.length);
+  const receivingLocked = Boolean(recordSource || editTask?.fromReceiving || editTask?.receivingRecordId || editTask?.receivingRecordIds?.length);
 
   const selectedOrder = useMemo(
     () => orders.find((order) => order.id === selectedOrderId),
@@ -779,10 +781,18 @@ export default function ShippingNotePrintPage() {
     }
     setDetailTask(null);
     setPreviewTask(null);
+    if (fullTask.voided) {
+      setDetailTask(fullTask);
+      return;
+    }
     openTaskEditor(fullTask);
   };
 
   const ensureShippingItemsCanPrint = (items: ShippingNoteItem[]) => {
+    if (!items.length) {
+      message.warning("本单已全部退回，没有可打印的明细");
+      return false;
+    }
     if (hasMissingPackingItems(items)) {
       message.warning("出货单明细必须有对应的装箱单明细，不能预览打印");
       return false;
@@ -822,6 +832,10 @@ export default function ShippingNotePrintPage() {
     fetchShippingNoteTask(id, controller.signal)
       .then((task) => {
         if (controller.signal.aborted) return;
+        if (task.voided) {
+          setDetailTask(task);
+          return;
+        }
         if (hasMissingPackingItems(task.items || [])) {
           message.warning("出货单明细必须有对应的装箱单明细，不能预览打印");
           return;
@@ -875,6 +889,15 @@ export default function ShippingNotePrintPage() {
       return;
     }
     try {
+      if (previewTask.fromReceiving) {
+        const latest = await fetchShippingNoteTask(previewTask.id);
+        if (latest.voided || latest.items.length !== previewTask.items.length) {
+          setPreviewTask(null);
+          setDetailTask(latest);
+          message.warning("有款已退回，请核对更新后的明细再打印");
+          return;
+        }
+      }
       await recordShippingNotePrinted(previewTask.items || []);
     } catch (error) {
       message.error(error instanceof Error ? error.message : "出货单打印状态记录失败");
@@ -911,6 +934,43 @@ export default function ShippingNotePrintPage() {
     [selectedOrder],
   );
 
+  const confirmRework = (task: ShippingNoteTask, item: ShippingNoteItem) => {
+    let reason = "";
+    modal.confirm({
+      title: "确认将这一款退回重做？",
+      width: 500,
+      content: (
+        <div>
+          <p>出货单 {task.taskNo} · 订单 {item.orderNo}</p>
+          <strong>{item.developmentNo}　{item.cartonCount} 箱 / {item.pairCount} 双</strong>
+          <p>箱号 {item.cartonStart} 至 {item.cartonEnd}，包括各批次收的整行货。原单会标记问题款，打印和合计时跳过这行。</p>
+          <p>{task.items.length === 1 ? "这是最后一款，退回后本单仅供查看。" : "其他款照常出货。"}重做后请在手机重新收货，再开新单。</p>
+          <Input.TextArea
+            placeholder="退回原因（选填）"
+            maxLength={200}
+            autoSize={{ minRows: 2, maxRows: 4 }}
+            onChange={(event) => { reason = event.target.value.trim(); }}
+          />
+        </div>
+      ),
+      okText: "确认退回重做",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      onOk: async () => {
+        try {
+          const updated = await returnShippingLine(task.id, item.sourceDetailId, task.items.length, reason);
+          resetTaskEditor();
+          setDetailTask(updated);
+          message.success("已退回重做，可重打贴标并在手机重新收货");
+          await loadTasks();
+        } catch (error) {
+          message.error(error instanceof Error ? error.message : "退回失败，请刷新后核对");
+          throw error;
+        }
+      },
+    });
+  };
+
   const printColumns = useMemo<ColumnsType<ShippingNoteItem>>(
     () => [
       { title: "发票编号", dataIndex: "orderNo", width: 130, render: formatEmpty },
@@ -940,6 +1000,25 @@ export default function ShippingNotePrintPage() {
     [detailTask, recipientName, shippingDate],
   );
 
+  const taskItemColumns = (task: ShippingNoteTask | null): ColumnsType<ShippingNoteItem> => {
+    if (!task?.fromReceiving) return printColumns;
+    const changed = task === editTask &&
+      (recipientName !== (task.recipientName || defaultRecipient) || shippingDate !== (task.shippingDate || todayText()));
+    return [
+      ...printColumns,
+      {
+        title: "问题款处理", key: "rework", width: 126, fixed: "right",
+        render: (_, item) => (
+          <Button danger size="small" disabled={saving || changed}
+            title={changed ? "请先保存或取消收货单位和日期的修改" : undefined}
+            onClick={() => confirmRework(task, item)}>
+            退回重做
+          </Button>
+        ),
+      },
+    ];
+  };
+
   const packingColumns = useMemo<ColumnsType<ShippingNoteItem>>(
     () => [
       { title: "发票编号", dataIndex: "orderNo", width: 130, render: formatEmpty },
@@ -956,7 +1035,14 @@ export default function ShippingNotePrintPage() {
 
   const taskColumns = useMemo<ColumnsType<ShippingNoteTask>>(
     () => [
-      { title: "出货日期", dataIndex: "shippingDate", width: 120, fixed: "left", render: formatEmpty },
+      { title: "出货日期", dataIndex: "shippingDate", width: 145, fixed: "left", render: (value, task) => (
+        <div>
+          {formatEmpty(value)}
+          {!!task.returnedItemCount && <div><Tag color="error">
+            {task.voided ? "全部退回" : `问题款退回 ${task.returnedItemCount} 行`}
+          </Tag></div>}
+        </div>
+      ) },
       { title: "发票编号", dataIndex: "invoiceNos", width: 170, render: renderDevelopmentNos },
       { title: "收货单位", dataIndex: "recipientName", width: 140, render: formatEmpty },
       { title: "开发编号", dataIndex: "developmentNos", width: 170, render: renderDevelopmentNos },
@@ -969,7 +1055,12 @@ export default function ShippingNotePrintPage() {
         key: "actions",
         width: 390,
         fixed: "right",
-        render: (_, record) => (
+        render: (_, record) => record.voided ? (
+          <Space>
+            <Button icon={<EyeOutlined />} onClick={() => void openTaskDetail(record)}>查看明细</Button>
+            <Typography.Text type="secondary">{record.taskNo} · 不打印</Typography.Text>
+          </Space>
+        ) : (
           <Space size={8}>
             <Button
               icon={<EditOutlined />}
@@ -1150,7 +1241,10 @@ export default function ShippingNotePrintPage() {
             />
           </Space>
         </div>
-        {receivingLocked ? <Typography.Paragraph type="secondary">按所选款明细行开单；每行必须收齐并满箱。要改选款，请返回收货明细重新勾选。</Typography.Paragraph> : null}
+        {receivingLocked && <Typography.Paragraph type="secondary">{editTask
+          ? "可修改收货单位和日期。问题款请单独操作「退回重做」，确认后立即生效。"
+          : "每行必须收齐并满箱。要改选款，请返回收货明细重新勾选。"}</Typography.Paragraph>}
+        <ReworkHistory rows={editTask?.reworks} />
         <div className="print-transfer-layout" style={receivingLocked ? { gridTemplateColumns: "1fr" } : undefined}>
           <div className="page-panel print-transfer-panel" style={receivingLocked ? { display: "none" } : undefined}>
             <div className="print-transfer-heading">
@@ -1242,10 +1336,10 @@ export default function ShippingNotePrintPage() {
             </div>
             <Table
               rowKey="sourceDetailId"
-              columns={printColumns}
+              columns={taskItemColumns(editTask)}
               dataSource={printItems}
               pagination={{ pageSize: 10, showSizeChanger: false }}
-              scroll={{ x: 1040 }}
+              scroll={{ x: editTask?.fromReceiving ? 1180 : 1040 }}
               className="data-table"
               rowSelection={receivingLocked ? undefined : {
                 selectedRowKeys: selectedPrintIds,
@@ -1265,7 +1359,7 @@ export default function ShippingNotePrintPage() {
           <Button key="close" onClick={() => setDetailTask(null)}>
             关闭
           </Button>,
-          <Button
+          !detailTask?.voided && <Button
             key="edit"
             icon={<EditOutlined />}
             loading={taskActionLoadingId === detailTask?.id}
@@ -1276,14 +1370,21 @@ export default function ShippingNotePrintPage() {
         ]}
         destroyOnClose
       >
-        <Table
-          rowKey={(record, index) => `${record.sourceDetailId}-${index}`}
-          columns={printColumns}
+        <ReworkHistory rows={detailTask?.reworks} />
+        {!!detailTask?.reworks?.length && (
+          <Typography.Paragraph strong>
+            {detailTask.voided ? "全部款已退回，本单仅供查看" :
+              `本单实际出货　${detailTask.itemCount} 款 · ${detailTask.totalCartonCount} 箱 · ${detailTask.totalPairs} 双`}
+          </Typography.Paragraph>
+        )}
+        {!detailTask?.voided && <Table
+          rowKey="sourceDetailId"
+          columns={taskItemColumns(detailTask)}
           dataSource={detailTask?.items || []}
           pagination={{ pageSize: 10, showSizeChanger: false }}
-          scroll={{ x: 1040 }}
+          scroll={{ x: detailTask?.fromReceiving ? 1180 : 1040 }}
           className="data-table"
-        />
+        />}
       </Modal>
 
       <Modal

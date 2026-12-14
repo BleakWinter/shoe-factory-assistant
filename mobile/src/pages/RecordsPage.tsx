@@ -99,7 +99,12 @@ export function RecordsPage({
                   {summary.join(" · ")}
                 </div>
               ) : null}
-              {record.status === "已取消" ? (
+              {!!record.reworks?.length && (
+                <div className="meta small red record-tip">
+                  问题款已退回重做 · {record.reworks.map(row => row.developmentNo).join("、")}
+                </div>
+              )}
+              {record.status === "已取消" && record.boxCount > 0 ? (
                 <div className="meta small muted record-tip">收货已取消，本次箱子可重新收货</div>
               ) : record.shortCount > 0 && (
                 <div className="meta small red record-tip">本次有 {record.shortCount} 箱未满</div>

@@ -1,6 +1,7 @@
 package com.shoefactory.assistant.service;
 
 import com.shoefactory.assistant.dto.PageResponse;
+import com.shoefactory.assistant.dto.ReceivingDtos.ReworkRequest;
 import com.shoefactory.assistant.dto.ShippingNoteCreateRequest;
 import com.shoefactory.assistant.dto.ShippingNoteGeneratedSummaryResponse;
 import com.shoefactory.assistant.dto.ShippingNoteTaskResponse;
@@ -29,6 +30,8 @@ public interface ShippingNoteTaskService {
     ShippingNoteTaskResponse getShippingNoteTask(Long id);
 
     ShippingNoteTaskResponse updateShippingNoteTask(Long id, ShippingNoteUpdateRequest request);
+
+    ShippingNoteTaskResponse returnForRework(Long id, ReworkRequest request);
 
     void deleteShippingNoteTask(Long id);
 }

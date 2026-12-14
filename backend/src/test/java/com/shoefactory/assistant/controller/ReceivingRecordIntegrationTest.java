@@ -44,6 +44,7 @@ class ReceivingRecordIntegrationTest {
     @BeforeEach
     void reset() {
         for (String table : List.of(
+            "receiving_rework_box",
             "receiving_record_shipping_line",
             "receiving_record_shipping_note",
             "receiving_record_box",
@@ -67,7 +68,7 @@ class ReceivingRecordIntegrationTest {
             .perform(post(url).contentType("application/json").content(json.writeValueAsBytes(body)))
             .andExpect(status().is(code))
             .andReturn();
-        return json.readTree(response.getResponse().getContentAsString()).get("data");
+        return json.readTree(response.getResponse().getContentAsByteArray()).get("data");
     }
 
     Map<String, Object> box(long orderId, String no, int actual, String reason) {
@@ -191,6 +192,144 @@ class ReceivingRecordIntegrationTest {
             db.queryForObject("SELECT COUNT(*) FROM receiving_record_shipping_line", Integer.class)
         ).isZero();
         postJson("/api/receiving-records/" + first + "/shipping-draft", Map.of("detailIds", List.of(11L, 12L)), 200);
+    }
+
+    @Test
+    void reworkReturnsOnlyOneLineAcrossBatchesAndCanShipAgainExactlyOnce() throws Exception {
+        var firstBody = receipt("return-first", List.of(box(1, "001", 10, ""), box(1, "003", 10, "")));
+        long first = postJson("/api/receiving-records", firstBody, 200).path("id").asLong();
+        long second = postJson("/api/receiving-records",
+            receipt("return-second", List.of(box(1, "002", 10, ""))), 200).path("id").asLong();
+        var original = postJson("/api/shipping-note-tasks",
+            ledgerShipment(List.of(11L, 12L), List.of(first, second), "return-shipping"), 200);
+        long id = original.path("id").asLong();
+        String url = "/api/shipping-note-tasks/" + id + "/rework";
+        var request = Map.of("sourceDetailId", 11, "expectedItemCount", 2, "reason", "鞋面返工");
+        db.update("INSERT INTO order_detail_process(order_id,order_detail_id,process_type) VALUES " +
+            "(1,11,5),(1,11,6),(1,11,7),(1,12,7)");
+        postJson(url, Map.of("sourceDetailId", 21, "expectedItemCount", 2), 400);
+        postJson(url, Map.of("sourceDetailId", 11, "expectedItemCount", 1), 400);
+        var updated = postJson(url, request, 200);
+        assertThat(updated.path("taskNo")).isEqualTo(original.path("taskNo"));
+        assertThat(updated.path("totalPairs").asInt()).isEqualTo(10);
+        assertThat(updated.path("totalCartonCount").asInt()).isEqualTo(1);
+        assertThat(updated.path("developmentNos").asText()).isEqualTo("A103");
+        assertThat(updated.path("items")).hasSize(1);
+        assertThat(updated.path("items").get(0).path("sourceDetailId").asLong()).isEqualTo(12L);
+        assertThat(updated.path("reworks").get(0).path("cartonNos")).hasSize(2);
+        assertThat(updated.path("reworks").get(0).path("reason").asText()).isEqualTo("鞋面返工");
+        assertThat(shipping.listShippingNoteTasks("26251", "A102", null, null, 1, 20).getTotal()).isOne();
+        assertThat(receiving.recordsForTask(id)).containsExactly(first);
+        assertThat(receiving.get(first).receivedBoxCount()).isOne();
+        assertThat(receiving.get(first).receivedPairs()).isEqualTo(10);
+        assertThat(receiving.get(first).orders().get(0).lines()).extracting(Line::orderDetailId).containsExactly(12L);
+        assertThat(receiving.get(second).cancelled()).isTrue();
+        assertThat(receiving.get(second).reworks().get(0).cartonNos()).containsExactly("002");
+        assertThat(receiving.list(null, "已完成", null, null, 1, 20).getTotal()).isOne();
+        assertThat(receiving.receivedLines(null, null, 1, 20).getTotal()).isOne();
+        assertThat(db.queryForList("SELECT process_type FROM order_detail_process WHERE order_detail_id=11 ORDER BY process_type",
+            Integer.class)).containsExactly(5, 6);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM order_detail_process WHERE order_detail_id=12", Long.class)).isOne();
+        var lines = receiving.mobileOrders(null, 1, 20, true, 1L).getRecords().get(0).lines();
+        assertThat(lines.get(0).boxes()).allMatch(box -> box.receivedAt() == null);
+        assertThat(lines.get(0).shipped()).isFalse();
+        assertThat(lines.get(1).shipped()).isTrue();
+        postJson(url, request, 400);
+        postJson("/api/receiving-records", firstBody, 400);
+        postJson("/api/shipping-note-tasks", Map.of("items", List.of(Map.of("sourceDetailId", 11))), 400);
+        long next = postJson("/api/receiving-records",
+            receipt("return-again", List.of(box(1, "001", 10, ""), box(1, "002", 9, "缺双"))), 200)
+            .path("id").asLong();
+        postJson("/api/shipping-note-tasks", shipment(next, "return-resend", List.of(11L)), 400);
+        receiving.fill(next, new Fill(1L, "002"));
+        postJson("/api/shipping-note-tasks", shipment(first, "return-stale", List.of(11L)), 400);
+        var replacement = postJson("/api/shipping-note-tasks", shipment(next, "return-resend", List.of(11L)), 200);
+        assertThat(replacement.path("id").asLong()).isNotEqualTo(id);
+        assertThat(receiving.recordsForTask(replacement.path("id").asLong())).containsExactly(next);
+        postJson("/api/shipping-note-tasks", shipment(next, "return-duplicate", List.of(11L)), 400);
+        assertThat(db.queryForObject("SELECT SUM(total_pairs) FROM shipping_note_task", Integer.class)).isEqualTo(30);
+        assertThat(receiving.get(second).cancelled()).isTrue();
+        assertThat(receiving.get(first).receivedBoxCount()).isOne();
+    }
+
+    @Test
+    void reworkOfLastLineVoidsShipmentAndPreservesHistoryAfterReceivingAgain() throws Exception {
+        long record = fullReceipt();
+        var body = shipment(record, "return-single", List.of(11L));
+        long id = postJson("/api/shipping-note-tasks", body, 200).path("id").asLong();
+        String url = "/api/shipping-note-tasks/" + id;
+        var returned = postJson(url + "/rework", Map.of("sourceDetailId", 11, "expectedItemCount", 1), 200);
+        assertThat(returned.path("voided").asBoolean()).isTrue();
+        assertThat(returned.path("developmentNos").asText()).isEqualTo("A102");
+        assertThat(returned.path("invoiceNos").asText()).isEqualTo("26251");
+        assertThat(returned.path("items")).isEmpty();
+        assertThat(returned.path("totalPairs").asInt()).isZero();
+        assertThat(receiving.recordsForTask(id)).isEmpty();
+        assertThat(receiving.get(record).cancellable()).isTrue();
+        assertThat(shipping.getGeneratedSummary(List.of(1L)).getGeneratedDetailIds()).isEmpty();
+        assertThat(shipping.listShippingNoteTasks(null, "A102", null, null, 1, 20).getTotal()).isOne();
+        mvc.perform(delete(url)).andExpect(status().isBadRequest());
+        mvc.perform(put(url).contentType("application/json").content("{\"recipientName\":\"测试\"}"))
+            .andExpect(status().isBadRequest());
+        receiving.cancel(record);
+        long newRecord = fullReceipt();
+        postJson("/api/shipping-note-tasks", body, 400);
+        postJson("/api/shipping-note-tasks", shipment(newRecord, "return-new", List.of(11L, 12L)), 200);
+        assertThat(shipping.getShippingNoteTask(id).getReworks()).hasSize(1);
+        assertThat(receiving.get(record).reworks().get(0).pairs()).isEqualTo(20);
+        assertThat(receiving.get(record).orders().get(0).lines()).extracting(Line::orderDetailId).containsExactly(12L);
+    }
+
+    @Test
+    void competingReworksCannotAccidentallyReturnTheLastLine() throws Exception {
+        long record = fullReceipt();
+        long id = postJson("/api/shipping-note-tasks", shipment(record, "return-race", List.of(11L, 12L)), 200)
+            .path("id").asLong();
+        var pool = Executors.newFixedThreadPool(2);
+        var start = new CountDownLatch(1);
+        try {
+            var requests = new ArrayList<Future<Boolean>>();
+            for (long detailId : List.of(11L, 12L)) {
+                requests.add(pool.submit(() -> {
+                    start.await();
+                    try {
+                        shipping.returnForRework(id, new ReworkRequest(detailId, 2, null));
+                        return true;
+                    } catch (com.shoefactory.assistant.common.BusinessException expected) {
+                        return false;
+                    }
+                }));
+            }
+            start.countDown();
+            assertThat(List.of(requests.get(0).get(20, TimeUnit.SECONDS), requests.get(1).get(20, TimeUnit.SECONDS)))
+                .containsExactlyInAnyOrder(true, false);
+            var updated = shipping.getShippingNoteTask(id);
+            assertThat(updated.getItems()).hasSize(1);
+            assertThat(updated.getReworks()).hasSize(1);
+            assertThat(updated.getTotalPairs() + updated.getReworks().get(0).pairs()).isEqualTo(30);
+            assertThat(receiving.get(record).receivedPairs()).isEqualTo(updated.getTotalPairs());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void reworkIsAtomicWhenPackingChangedAndSplitsLegacyLinks() throws Exception {
+        long record = fullReceipt();
+        long id = postJson("/api/shipping-note-tasks", shipment(record, "return-old", List.of(11L, 12L)), 200)
+            .path("id").asLong();
+        db.update("DELETE FROM receiving_record_shipping_line WHERE shipping_note_task_id=?", id);
+        db.update("INSERT INTO receiving_record_shipping_note(record_id,order_id,shipping_note_task_id) VALUES(?,1,?)", record, id);
+        String url = "/api/shipping-note-tasks/" + id + "/rework";
+        var request = Map.of("sourceDetailId", 11, "expectedItemCount", 2);
+        db.update("UPDATE order_packing_detail SET total_pairs=18 WHERE id=111");
+        postJson(url, request, 400);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM shipping_note_task_item", Long.class)).isEqualTo(2);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM receiving_rework_box", Long.class)).isZero();
+        db.update("UPDATE order_packing_detail SET total_pairs=20 WHERE id=111");
+        postJson(url, request, 200);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM receiving_record_shipping_note", Long.class)).isZero();
+        assertThat(db.queryForList("SELECT order_detail_id FROM receiving_record_shipping_line", Long.class)).containsExactly(12L);
     }
 
     @Test

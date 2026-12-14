@@ -27,6 +27,7 @@ import {
   recordStatusColor,
 } from "../utils/receiving";
 import { formatDateTime, formatEmpty } from "../utils/format";
+import ReworkHistory from "../components/ReworkHistory";
 
 interface OrderRow {
   order: ReceivingRecordOrder;
@@ -317,12 +318,15 @@ export default function ReceivingRecordDetailPage() {
         </div>
       ) : null}
 
+      <ReworkHistory rows={record.reworks} receipt />
       <div className="page-panel receiving-record-orders">
         <div className="receiving-table-heading">
           <div>
             <Typography.Title level={4}>款明细</Typography.Title>
             <Typography.Text type="secondary">
-              {record.cancelled
+              {record.cancelled && record.reworks?.length && !record.receivedBoxCount
+                ? "本次收货已全部退回。"
+                : record.cancelled
                 ? "记录已取消，以下为取消前的收货内容，不计入当前收货数量。"
                 : "仅展示本次收过货的款；每行收齐且满箱即可独立开单。"}
             </Typography.Text>

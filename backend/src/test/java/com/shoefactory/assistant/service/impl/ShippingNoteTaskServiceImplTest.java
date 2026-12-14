@@ -72,6 +72,7 @@ class ShippingNoteTaskServiceImplTest {
         task.setCreatedAt(LocalDateTime.of(2026, 9, 1, 9, 0));
         task.setUpdatedAt(task.getCreatedAt());
         when(taskMapper.selectById(42L)).thenReturn(task);
+        when(taskMapper.selectForUpdate(42L)).thenReturn(task);
     }
 
     @Test

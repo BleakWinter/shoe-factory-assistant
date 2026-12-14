@@ -304,7 +304,9 @@ public class ReceivingRecordService {
         if ("CANCELLED".equals(found.get(0).get("status"))) throw new BusinessException(
             "这次收货已取消，请刷新后重新收货"
         );
-        return ((Number) found.get(0).get("id")).longValue();
+        long id = ((Number) found.get(0).get("id")).longValue();
+        if (!recordReworks(id).isEmpty()) throw new BusinessException("这次收货有款已退回，请刷新后重新收货");
+        return id;
     }
 
     @Transactional
@@ -428,7 +430,9 @@ public class ReceivingRecordService {
     }
 
     public Record get(long id) {
-        var rows = db.queryForList("SELECT * FROM receiving_record WHERE id=?", id);
+        var rows = db.queryForList(
+            "SELECT r.*, (SELECT COUNT(*) FROM receiving_record_box b JOIN receiving_rework_box w ON w.box_id=b.id " +
+            "WHERE b.record_id=r.id) AS returned_count FROM receiving_record r WHERE r.id=?", id);
         if (rows.isEmpty()) throw new BusinessException("收货记录不存在：" + id);
         var head = rows.get(0);
         if ("CANCELLED".equals(head.get("status"))) return cancelledRecord(id, head);
@@ -494,6 +498,7 @@ public class ReceivingRecordService {
                     )
                 )
                 .toList();
+            if (view.isEmpty()) continue;
             result.add(new Order(orderId, order.getOrderNo(), order.getCustomerName(), view));
             if (shipped(orderId)) shipped.add(orderId);
             shippedDetailIds.addAll(detailShipments);
@@ -510,6 +515,7 @@ public class ReceivingRecordService {
             shipped,
             shippedDetailIds,
             result,
+            recordReworks(id, head),
             false,
             cancellable
         );
@@ -519,10 +525,12 @@ public class ReceivingRecordService {
         var result = new ArrayList<Order>();
         for (long orderId : recordOrders(recordId)) {
             var rows = db.queryForList(
-                "SELECT * FROM receiving_record_box WHERE record_id=? AND order_id=? ORDER BY id",
+                "SELECT * FROM receiving_record_box WHERE record_id=? AND order_id=? " +
+                    "AND NOT EXISTS (SELECT 1 FROM receiving_rework_box w WHERE w.box_id=receiving_record_box.id) ORDER BY id",
                 recordId,
                 orderId
             );
+            if (rows.stream().noneMatch(row -> ((Number) row.get("received")).intValue() == 1)) continue;
             var boxes = new LinkedHashMap<Long, List<Box>>();
             var developmentNos = new HashMap<Long, String>();
             for (var row : rows) {
@@ -585,6 +593,7 @@ public class ReceivingRecordService {
             List.of(),
             List.of(),
             result,
+            recordReworks(recordId, head),
             true,
             false
         );
@@ -662,7 +671,8 @@ public class ReceivingRecordService {
         }
         if (orderId != null) {
             where +=
-                " AND EXISTS(SELECT 1 FROM receiving_record_box b WHERE b.record_id=r.id AND b.order_id=:orderId AND b.received=1)";
+                " AND EXISTS(SELECT 1 FROM receiving_record_box b WHERE b.record_id=r.id AND b.order_id=:orderId " +
+                "AND (b.received=1 OR EXISTS(SELECT 1 FROM receiving_rework_box w WHERE w.box_id=b.id)))";
             params.put("orderId", orderId);
         }
         String q = clean(keyword).toLowerCase(Locale.ROOT);
@@ -732,6 +742,9 @@ public class ReceivingRecordService {
                         r.recordNo() +
                         " " +
                         clean(r.operator()) +
+                        " " +
+                        r.reworks().stream().map(w -> w.orderNo() + " " + w.developmentNo() + " " + w.taskNo())
+                            .collect(Collectors.joining(" ")) +
                         " " +
                         r
                             .orders()
@@ -823,6 +836,7 @@ public class ReceivingRecordService {
             "订单不属于该收货记录"
         );
         var e = expected(request.orderId()).get(key(request.cartonNo()));
+        if (e != null) checkNotReturned(recordId, e.detail().getId());
         if (e != null && detailHasShipping(e.detail().getId())) throw new BusinessException("这个款已开出货单，不能再补满");
         var r = received(request.orderId()).get(key(request.cartonNo()));
         if (e == null || !matches(e, r)) throw new BusinessException(
@@ -933,6 +947,7 @@ public class ReceivingRecordService {
             var expected = expected(orderId);
             var received = received(orderId);
             for (var detail : grouped.get(orderId)) {
+                if (recordId > 0) checkNotReturned(recordId, detail.getId());
                 if (detailHasShipping(detail.getId())) throw new BusinessException(
                     "所选款已开出货单，请刷新后重试"
                 );
@@ -942,6 +957,13 @@ public class ReceivingRecordService {
             }
         }
         if (customers.size() > 1) throw new BusinessException("不同工厂客户的款明细请分别开出货单");
+    }
+
+    private void checkNotReturned(long recordId, long detailId) {
+        if (db.queryForObject(
+            "SELECT COUNT(*) FROM receiving_record_box b JOIN receiving_rework_box w ON w.box_id=b.id " +
+            "WHERE b.record_id=? AND b.order_detail_id=?", Long.class, recordId, detailId
+        ) > 0) throw new BusinessException("该款已退回重做，请使用重新收货后的记录");
     }
 
     private Map<Long, List<ReceiptSource>> sources(Collection<Long> detailIds) {
@@ -1281,6 +1303,103 @@ public class ReceivingRecordService {
         syncStatuses(ids);
     }
 
+    public Map<Long, Integer> returnedItemCounts(List<Long> taskIds) {
+        if (taskIds.isEmpty()) return Map.of();
+        var counts = new HashMap<Long, Integer>();
+        namedDb.query(
+            "SELECT w.shipping_note_task_id,COUNT(DISTINCT b.order_detail_id) AS returned_count " +
+            "FROM receiving_rework_box w JOIN receiving_record_box b ON b.id=w.box_id " +
+            "WHERE w.shipping_note_task_id IN (:ids) GROUP BY w.shipping_note_task_id",
+            Map.of("ids", taskIds), rs -> {
+                counts.put(rs.getLong("shipping_note_task_id"), rs.getInt("returned_count"));
+            });
+        return counts;
+    }
+
+    public List<Rework> taskReworks(long taskId) {
+        return reworks("w.shipping_note_task_id=?", taskId);
+    }
+
+    private List<Rework> recordReworks(long recordId) {
+        return reworks("b.record_id=?", recordId);
+    }
+
+    private List<Rework> recordReworks(long recordId, Map<String, Object> head) {
+        return ((Number) head.get("returned_count")).intValue() > 0 ? recordReworks(recordId) : List.of();
+    }
+
+    private List<Rework> reworks(String condition, long id) {
+        var rows = db.queryForList(
+            "SELECT b.order_id,b.order_no,b.order_detail_id,b.development_no,b.carton_no,b.actual_pairs," +
+            "w.task_no,w.reason,w.returned_at FROM receiving_rework_box w JOIN receiving_record_box b ON b.id=w.box_id " +
+            "WHERE " + condition + " ORDER BY w.returned_at DESC,b.id", id
+        );
+        // A receipt box belongs to only one return. A detail may span several receipt batches.
+        return rows.stream().collect(Collectors.groupingBy(
+            row -> ((Number) row.get("order_detail_id")).longValue(), LinkedHashMap::new, Collectors.toList()
+        )).entrySet().stream().map(entry -> {
+            var boxes = entry.getValue();
+            var first = boxes.get(0);
+            return new Rework(
+                (String) first.get("task_no"), ((Number) first.get("order_id")).longValue(),
+                (String) first.get("order_no"), entry.getKey(), (String) first.get("development_no"),
+                boxes.stream().map(b -> (String) b.get("carton_no")).toList(),
+                boxes.stream().mapToInt(b -> ((Number) b.get("actual_pairs")).intValue()).sum(),
+                (String) first.get("reason"), time(first.get("returned_at"))
+            );
+        }).toList();
+    }
+
+    /** Caller locks the shipment and its orders, then removes just this shipping item in the same transaction. */
+    public void releaseForRework(ShippingNoteTask task, OrderRecordDetail detail, String reason) {
+        long orderId = detail.getOrderId(), detailId = detail.getId();
+        if (detailHasShipping(detailId)) throw new BusinessException("该款还关联其他出货单，请先核对");
+        if (db.queryForList(
+            "SELECT record_id FROM receiving_record_shipping_line WHERE shipping_note_task_id=? AND order_id=? AND order_detail_id=? " +
+            "UNION SELECT record_id FROM receiving_record_shipping_note WHERE shipping_note_task_id=? AND order_id=?",
+            Long.class, task.getId(), orderId, detailId, task.getId(), orderId
+        ).isEmpty()) throw new BusinessException("该款缺少原收货关联，请先核对");
+        var model = expected(orderId);
+        var stock = received(orderId);
+        if (!lineReady(detail, model, stock)) throw new BusinessException("收货与装箱数据不一致，请先核对箱号和双数");
+        var boxes = model.entrySet().stream()
+            .filter(e -> e.getValue().detail().getId().equals(detailId))
+            .map(e -> stock.get(e.getKey())).toList();
+        var records = boxes.stream().map(Received::recordId).distinct().sorted().toList();
+        for (long recordId : records) {
+            db.queryForObject("SELECT id FROM receiving_record WHERE id=? FOR UPDATE", Long.class, recordId);
+        }
+        var params = Map.of("ids", boxes.stream().map(Received::id).toList(), "detail", detailId,
+            "task", task.getId(), "no", task.getTaskNo(), "reason", clean(reason), "at", LocalDateTime.now());
+        int saved = namedDb.update(
+            "INSERT INTO receiving_rework_box(box_id,shipping_note_task_id,task_no,reason,returned_at) " +
+            "SELECT id,:task,:no,:reason,:at FROM receiving_record_box " +
+            "WHERE id IN (:ids) AND received=1 AND order_detail_id=:detail", params);
+        if (saved != boxes.size()) throw new BusinessException("原收货款明细已变化，请先核对");
+        namedDb.update("UPDATE receiving_record_box SET received=0 WHERE id IN (:ids)", params);
+        db.update("DELETE FROM receiving_record_shipping_line WHERE shipping_note_task_id=? AND order_detail_id=?",
+            task.getId(), detailId);
+        // Split a legacy whole-order link so it no longer blocks re-shipping the returned detail.
+        db.update(
+            "INSERT INTO receiving_record_shipping_line(record_id,order_id,order_detail_id,shipping_note_task_id) " +
+            "SELECT n.record_id,n.order_id,i.source_detail_id,i.task_id FROM receiving_record_shipping_note n " +
+            "JOIN shipping_note_task_item i ON i.task_id=n.shipping_note_task_id AND i.order_id=n.order_id " +
+            "WHERE n.shipping_note_task_id=? AND n.order_id=?", task.getId(), orderId);
+        db.update("DELETE FROM receiving_record_shipping_note WHERE shipping_note_task_id=? AND order_id=?",
+            task.getId(), orderId);
+        for (long recordId : records) {
+            db.update(
+                "UPDATE receiving_record SET " +
+                "order_count=(SELECT COUNT(DISTINCT order_id) FROM receiving_record_box WHERE record_id=? AND received=1)," +
+                "received_box_count=(SELECT COUNT(*) FROM receiving_record_box WHERE record_id=? AND received=1)," +
+                "received_pairs=(SELECT COALESCE(SUM(actual_pairs),0) FROM receiving_record_box WHERE record_id=? AND received=1)," +
+                "short_box_count=(SELECT COUNT(*) FROM receiving_record_box WHERE record_id=? AND received=1 AND actual_pairs<expected_pairs) " +
+                "WHERE id=?", recordId, recordId, recordId, recordId, recordId);
+            db.update("UPDATE receiving_record SET status='CANCELLED' WHERE id=? AND received_box_count=0", recordId);
+            syncStatus(recordId);
+        }
+    }
+
     private void syncStatuses(List<Long> orderIds) {
         var affected = new HashSet<Long>();
         for (long id : orderIds)
@@ -1291,25 +1410,23 @@ public class ReceivingRecordService {
                     id
                 )
             );
-        for (long id : affected) {
-            var record = get(id);
-            if (record.cancelled()) continue;
-            String status = status(record);
-            db.update(
-                "UPDATE receiving_record SET status=? WHERE id=?",
-                status.equals("已完成")
-                    ? "CLOSED"
-                    : status.equals("部分开单")
-                      ? "PARTIALLY_SHIPPED"
-                      : "RECEIVED",
-                id
-            );
-        }
+        for (long id : new TreeSet<>(affected)) syncStatus(id);
+    }
+
+    private void syncStatus(long id) {
+        var record = get(id);
+        if (record.cancelled()) return;
+        String state = switch (status(record)) {
+            case "已完成" -> "CLOSED";
+            case "部分开单" -> "PARTIALLY_SHIPPED";
+            default -> "RECEIVED";
+        };
+        db.update("UPDATE receiving_record SET status=? WHERE id=?", state, id);
     }
 
 
     public void checkManualShipping(List<OrderRecordDetail> selected) {
-        for (var detail : selected)
+        for (var detail : selected) {
             if (
                 db.queryForObject(
                     "SELECT COUNT(*) FROM receiving_record_shipping_line WHERE order_detail_id=?",
@@ -1322,6 +1439,12 @@ public class ReceivingRecordService {
                     detail.getOrderId()
                 ) > 0
             ) throw new BusinessException("这个款已从收货记录开单，不能重复开单");
+            if (db.queryForObject(
+                "SELECT COUNT(*) FROM receiving_record_box b JOIN receiving_rework_box w ON w.box_id=b.id " +
+                "WHERE b.order_detail_id=?", Long.class, detail.getId()
+            ) > 0 && !lineReady(detail, expected(detail.getOrderId()), received(detail.getOrderId())))
+                throw new BusinessException("该款已退回重做，请重新收齐后再开单");
+        }
     }
 
     public Long taskForRequest(String requestId) {

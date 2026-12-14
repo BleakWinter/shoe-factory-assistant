@@ -25,6 +25,17 @@ public final class ReceivingDtos {
 
     public record Fill(@NotNull @Positive Long orderId, @NotBlank String cartonNo) {}
 
+    public record ReworkRequest(
+        @NotNull @Positive Long sourceDetailId,
+        @NotNull @Positive Integer expectedItemCount,
+        @Size(max = 200) String reason
+    ) {}
+
+    public record Rework(
+        String taskNo, long orderId, String orderNo, long detailId, String developmentNo,
+        List<String> cartonNos, int pairs, String reason, LocalDateTime returnedAt
+    ) {}
+
     public record Selection(
         @Size(max = 100) List<@NotNull @Positive Long> detailIds,
         @Size(max = 100) List<@NotNull @Positive Long> orderIds
@@ -65,6 +76,7 @@ public final class ReceivingDtos {
         List<Long> shippedOrderIds,
         List<Long> shippedDetailIds,
         List<Order> orders,
+        List<Rework> reworks,
         boolean cancelled,
         boolean cancellable
     ) {}

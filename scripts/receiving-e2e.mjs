@@ -23,7 +23,7 @@ const api = async (path) => {
   return body.data;
 };
 const hasText = async (page, text) => {
-  await page.getByText(text, { exact: true }).first().waitFor();
+  await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
 };
 async function receiveBox(orderNo, carton, actual) {
   await mobile.getByPlaceholder("输入箱号或订单号").fill(orderNo);
@@ -397,6 +397,114 @@ try {
   await pc.waitForURL(`**/receiving-records/${ledgerBatch.id}`);
   assert.deepEqual(errors,[]);
   console.log("PASS unified ledger, receipt-number search, merged batch sources, cross-record shipment, billed/unbilled filters, deletion restoration and receipt audit link");
+
+  // A102 spans two receipts. B205 shares one receipt and the same shipment.
+  await mobile.reload();
+  await hasText(mobile, "26251");
+  await mobile.getByRole("button", { name: "收货", exact: true }).click();
+  await receiveBox("26251", "001");
+  const reworkBatch = await finishReceipt();
+  await pc.goto(`${webUrl}/receiving-records`);
+  for (const style of ["A102", "B205"]) {
+    await ledgerRows.filter({ hasText: style }).getByRole("checkbox").check();
+  }
+  await pc.locator(".receiving-action-bar").getByRole("button", { name: /开出货单/ }).click();
+  const createOriginal = pc.waitForResponse(r => r.url().endsWith("/api/shipping-note-tasks") && r.request().method() === "POST");
+  await ledgerEditor.getByRole("button", { name: "保存任务" }).click();
+  const original = (await (await createOriginal).json()).data;
+  await pc.waitForURL(`${webUrl}/receiving-records`);
+  await pc.goto(`${webUrl}/tasks/shipping-note`);
+  const originalRow = pc.locator(`.ant-table-row[data-row-key="${original.id}"]`);
+  await originalRow.getByRole("button", { name: "查看明细" }).click();
+  const originalDetail = pc.locator(".ant-modal-content").filter({ hasText: "出货单明细：" });
+  const returnLine = originalDetail.locator(".ant-table-row").filter({ hasText: "A102" })
+    .getByRole("button", { name: "退回重做" });
+  await returnLine.click();
+  await pc.locator(".ant-modal-confirm").getByRole("button", { name: /取\s*消/ }).click();
+  assert.equal((await api(`/shipping-note-tasks/${original.id}`)).totalPairs, 30);
+  await returnLine.click();
+  await pc.getByPlaceholder("退回原因（选填）").fill("鞋面返工");
+  await pc.getByRole("button", { name: "确认退回重做", exact: true }).click();
+  await originalDetail.getByText("问题款 · 已退回重做", { exact: true }).waitFor();
+  await pc.locator(".ant-modal-confirm").waitFor({ state: "hidden" });
+  assert.match(await originalDetail.innerText(), /鞋面返工/);
+  assert.match(await originalDetail.innerText(), /1 箱 · 10 双/);
+  await pc.screenshot({ path: `${output}/pc-rework.png`, fullPage: true });
+  await originalDetail.getByRole("button", { name: /关\s*闭/ }).click();
+  await originalRow.getByRole("button", { name: /预\s*览/ }).click();
+  await pc.locator(".shipping-note-preview").waitFor();
+  for (const selector of [".shipping-note-preview", ".shipping-note-print-root"]) {
+    const text = await pc.locator(selector).textContent();
+    assert.match(text, /B205/);
+    assert.doesNotMatch(text, /A102/);
+  }
+  await pc.emulateMedia({ media: "print" });
+  const printRoot = pc.locator(".shipping-note-print-root");
+  await printRoot.waitFor({ state: "visible" });
+  assert.match(await printRoot.innerText(), /B205/);
+  assert.doesNotMatch(await pc.locator("body").innerText(), /A102|退回重做/);
+  await printRoot.screenshot({ path: `${output}/pc-rework-preview.png` });
+  await pc.emulateMedia({ media: "screen" });
+  await pc.locator(".ant-modal-content").filter({ hasText: "出货单预览：" })
+    .getByRole("button", { name: /关\s*闭/ }).click();
+  const config = await pc.request.post(`${webUrl}/api/style-configs`, {
+    data: { developmentNo: "A102", netWeightPerPair: 0.5, grossWeightPerPair: 0.6 },
+  });
+  assert.equal((await config.json()).success, true);
+  await originalRow.getByRole("button", { name: "查看明细" }).click();
+  await originalDetail.getByText("重打外箱贴").click();
+  await pc.getByText("退回重做 · 仅补打本款").waitFor();
+  await pc.locator(".print-detail-picker").getByText("可打印", { exact: true }).waitFor();
+  const labelRows = pc.locator(".print-detail-picker .ant-table-row");
+  assert.equal(await labelRows.count(), 1);
+  assert.match(await labelRows.innerText(), /A102/);
+  await labelRows.locator("input:checked").waitFor({ state: "attached" });
+  await pc.evaluate(() => { window.print = () => { document.body.dataset.printRequested = "true"; }; });
+  const [printed] = await Promise.all([
+    pc.waitForResponse(r => r.url().endsWith("/order-detail-process/batch-print")),
+    pc.locator(".print-side-actions").getByRole("button", { name: /打\s*印/ }).click(),
+  ]);
+  assert.deepEqual(printed.request().postDataJSON(), { orderId: 1, detailIds: [11], processType: 6 });
+  assert.equal((await printed.json()).success, true);
+  await pc.locator("body[data-print-requested=true]").waitFor();
+  await pc.screenshot({ path: `${output}/pc-rework-labels.png`, fullPage: true });
+  await mobile.reload();
+  await hasText(mobile, "26251");
+  await mobile.getByRole("button", { name: "记录", exact: true }).click();
+  await mobile.locator(".card.tap").filter({ hasText: reworkBatch.recordNo }).click();
+  await hasText(mobile, "问题款 · 已退回重做");
+  assert.match(await mobile.locator("body").innerText(), /鞋面返工/);
+  await mobile.screenshot({ path: `${output}/mobile-rework.png`, fullPage: true });
+  await mobile.getByRole("button", { name: "去收货页", exact: true }).click();
+  assert.equal(await mobile.getByPlaceholder("输入箱号或订单号").inputValue(), "26251");
+  await receiveBox("26251", "001");
+  await receiveBox("26251", "002");
+  const remade = await finishReceipt();
+  const reshipped = await shipOneLine(remade.id, "A102");
+  assert.equal(reshipped.totalPairs, 20);
+  assert.notEqual(reshipped.id, original.id);
+  assert.deepEqual(reshipped.receivingRecordIds, [remade.id]);
+  assert.equal((await api(`/shipping-note-tasks/${original.id}`)).totalPairs, 10);
+  await pc.goto(`${webUrl}/tasks/shipping-note`);
+  const newNote = pc.locator(`.ant-table-row[data-row-key="${reshipped.id}"]`);
+  await newNote.getByRole("button", { name: /预\s*览/ }).click();
+  await pc.locator(".shipping-note-preview").waitFor();
+  const replacementPrint = await pc.locator(".shipping-note-print-root").textContent();
+  assert.match(replacementPrint, /A102/);
+  assert.doesNotMatch(replacementPrint, /B205/);
+  await pc.locator(".ant-modal-content").filter({ hasText: "出货单预览：" })
+    .getByRole("button", { name: /关\s*闭/ }).click();
+  await originalRow.getByRole("button", { name: "查看明细" }).click();
+  await originalDetail.getByText("问题款 · 已退回重做", { exact: true }).waitFor();
+  await originalDetail.getByRole("button", { name: "退回重做", exact: true }).click();
+  await pc.getByRole("button", { name: "确认退回重做", exact: true }).click();
+  await originalDetail.getByText("全部款已退回，本单仅供查看").waitFor();
+  await originalRow.getByText("全部退回", { exact: true }).waitFor();
+  assert.equal(await originalRow.getByRole("button", { name: /预\s*览/ }).count(), 0);
+  assert.equal((await api(`/shipping-note-tasks/${original.id}`)).reworks.length, 2);
+  assert.equal((await api(`/shipping-note-tasks/${reshipped.id}`)).totalPairs, 20);
+  assert.deepEqual(errors, []);
+  console.log("PASS return one line, keep its issue visible, exclude it from print, select only its labels, receive and ship again");
 
 } catch (error) {
   await mobile.screenshot({ path: `${output}/mobile-failure.png`, fullPage: true });

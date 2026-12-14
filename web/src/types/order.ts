@@ -1,3 +1,5 @@
+import type { ReceivingRework } from "./receiving";
+
 export interface ApiResponse<T> {
   // 后端统一响应外壳，axios 拦截器会把 data 拆出来。
   success: boolean;
@@ -370,6 +372,10 @@ export interface ShippingNoteItem {
 }
 
 export interface ShippingNoteTask {
+  fromReceiving?: boolean;
+  voided?: boolean;
+  returnedItemCount?: number;
+  reworks?: ReceivingRework[];
   receivingRecordId?: number;
   receivingRecordIds?: number[];
   id: number;

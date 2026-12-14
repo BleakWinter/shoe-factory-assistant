@@ -2,6 +2,7 @@ package com.shoefactory.assistant.controller;
 
 import com.shoefactory.assistant.common.ApiResponse;
 import com.shoefactory.assistant.dto.PageResponse;
+import com.shoefactory.assistant.dto.ReceivingDtos.ReworkRequest;
 import com.shoefactory.assistant.dto.ShippingNoteCreateRequest;
 import com.shoefactory.assistant.dto.ShippingNoteGeneratedSummaryResponse;
 import com.shoefactory.assistant.dto.ShippingNoteTaskResponse;
@@ -77,6 +78,13 @@ public class ShippingNoteTaskController {
             @Valid @RequestBody ShippingNoteUpdateRequest request
     ) {
         return ApiResponse.ok(shippingNoteTaskService.updateShippingNoteTask(id, request));
+    }
+
+    @PostMapping("/{id}/rework")
+    public ApiResponse<ShippingNoteTaskResponse> returnForRework(
+            @PathVariable Long id, @Valid @RequestBody ReworkRequest request
+    ) {
+        return ApiResponse.ok(shippingNoteTaskService.returnForRework(id, request));
     }
 
     @DeleteMapping("/{id}")

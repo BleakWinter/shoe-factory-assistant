@@ -516,6 +516,7 @@ export default function App() {
         mode={view.kind === "receiveResult" ? "result" : "detail"}
         cancelling={submitting}
         onCancel={() => void cancelReceiving(currentRecord)}
+        onGoReceiving={goReceiving}
       />
     ) : (
       <div className="empty">收货记录不存在</div>
@@ -605,7 +606,7 @@ export default function App() {
             完成
           </button>
         </div>
-        {currentRecord && currentRecord.status !== "已完成" && (
+        {currentRecord && currentRecord.status !== "已完成" && currentRecord.status !== "已取消" && (
           <span className="hint">到 PC 打开这张记录，给已齐套的未开单款开出货单</span>
         )}
       </div>

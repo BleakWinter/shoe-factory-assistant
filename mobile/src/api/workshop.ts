@@ -24,6 +24,7 @@ interface ServerOrder {
   }[];
 }
 interface ServerRecord {
+  reworks?: ReceivingRecord["reworks"];
   id: number;
   recordNo: string;
   operator?: string;
@@ -124,6 +125,7 @@ function toRecord(record: ServerRecord): ReceivingRecord {
   return {
     id: String(record.id),
     no: record.recordNo,
+    reworks: record.reworks,
     cancellable: record.cancellable ?? (!record.cancelled && !record.shippedOrderIds.length),
     status: record.cancelled
       ? "已取消"

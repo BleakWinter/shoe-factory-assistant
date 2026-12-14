@@ -26,7 +26,20 @@ export interface ReceivingRecordOrder {
   lines: ReceivingRecordLine[];
 }
 
+export interface ReceivingRework {
+  taskNo: string;
+  orderId: number;
+  orderNo: string;
+  detailId: number;
+  developmentNo: string;
+  cartonNos: string[];
+  pairs: number;
+  returnedAt: string;
+  reason?: string;
+}
+
 export interface ReceivingRecord {
+  reworks?: ReceivingRework[];
   cancelled?: boolean;
   cancellable?: boolean;
   receivedBoxCount: number;

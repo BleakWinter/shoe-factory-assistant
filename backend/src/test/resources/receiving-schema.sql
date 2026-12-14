@@ -256,6 +256,14 @@ CREATE TABLE IF NOT EXISTS `receiving_record_shipping_note` (
   PRIMARY KEY (`id`)
  );
 
+CREATE TABLE IF NOT EXISTS receiving_rework_box (
+  box_id bigint PRIMARY KEY,
+  shipping_note_task_id bigint NOT NULL,
+  task_no varchar(64) NOT NULL,
+  reason varchar(200),
+  returned_at datetime NOT NULL
+);
+
 CREATE UNIQUE INDEX uk_receipt_request ON receiving_record(request_id);
 
 CREATE UNIQUE INDEX uk_receipt_box ON receiving_record_box(record_id,order_id,carton_no);

@@ -82,6 +82,16 @@ export interface RecordOrder {
 }
 
 export interface ReceivingRecord {
+  reworks?: {
+    orderId: number;
+    orderNo: string;
+    detailId: number;
+    developmentNo: string;
+    cartonNos: string[];
+    pairs: number;
+    reason?: string;
+    taskNo: string;
+  }[];
   id: string;
   no: string;
   status: "待开单" | "部分开单" | "已完成" | "已取消";
