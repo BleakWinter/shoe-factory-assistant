@@ -734,7 +734,11 @@ function PrintWorkbench({ title, reprintOrderId, reprintDetailId, clearReprint }
   const printFormatTarget = getPrintFormatTarget(title);
   const processType = printFormatTarget === "inner-box" ? 5 : 6;
 
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [defaultOrders, setDefaultOrders] = useState<OrderRecord[]>([]);
+  const [searchedOrders, setSearchedOrders] = useState<OrderRecord[] | null>(null);
+  const [orderKeyword, setOrderKeyword] = useState("");
+  const [orderSearching, setOrderSearching] = useState(false);
+  const [pinnedOrder, setPinnedOrder] = useState<OrderRecord>();
   const [orderLoading, setOrderLoading] = useState(false);
   const [detailsMap, setDetailsMap] = useState<Map<number, OrderRecordDetail[]>>(new Map());
   const [packingDetailsMap, setPackingDetailsMap] = useState<Map<number, OrderPackingDetail[]>>(new Map());
@@ -752,7 +756,7 @@ function PrintWorkbench({ title, reprintOrderId, reprintDetailId, clearReprint }
     setOrderLoading(true);
     try {
       if (reprintOrderId) {
-        setOrders([await fetchOrderById(reprintOrderId)]);
+        setDefaultOrders([await fetchOrderById(reprintOrderId)]);
         return;
       }
       const page = await fetchOrders({
@@ -761,9 +765,9 @@ function PrintWorkbench({ title, reprintOrderId, reprintDetailId, clearReprint }
         size: 100,
         unfinishedProcessType: hideFinishedOrders ? processType : undefined,
       });
-      setOrders(page.records);
+      setDefaultOrders(page.records);
     } catch (error) {
-      setOrders([]);
+      setDefaultOrders([]);
       message.error(error instanceof Error ? error.message : "订单加载失败");
     } finally {
       setOrderLoading(false);
@@ -772,6 +776,39 @@ function PrintWorkbench({ title, reprintOrderId, reprintDetailId, clearReprint }
 
   useEffect(() => { loadOrders(); }, [loadOrders]);
   useEffect(() => { setSelectedPrintFormat(getDefaultPrintFormat(title)); }, [title]);
+
+  // 默认列表只取最新 100 组，更早的订单必须按订单号向后端查，否则下拉里根本不存在。
+  useEffect(() => {
+    const keyword = orderKeyword.trim();
+    if (!keyword || reprintOrderId) {
+      setSearchedOrders(null);
+      setOrderSearching(false);
+      return;
+    }
+
+    let cancelled = false;
+    setOrderSearching(true);
+    const timer = window.setTimeout(() => {
+      fetchOrders({ sourceType: 1, orderNo: keyword, page: 1, size: 100 })
+        .then((page) => { if (!cancelled) setSearchedOrders(page.records); })
+        .catch((error) => {
+          if (cancelled) return;
+          setSearchedOrders([]);
+          message.error(error instanceof Error ? error.message : "订单搜索失败");
+        })
+        .finally(() => { if (!cancelled) setOrderSearching(false); });
+    }, 300);
+
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [message, orderKeyword, reprintOrderId]);
+
+  // 选中的订单要一直留在选项里，否则它不在当前列表时会被自动改选成第一单。
+  const orders = useMemo(() => {
+    const list = searchedOrders ?? defaultOrders;
+    return pinnedOrder && !list.some(order => order.id === pinnedOrder.id)
+      ? [pinnedOrder, ...list]
+      : list;
+  }, [defaultOrders, pinnedOrder, searchedOrders]);
 
   const refreshOuterEligibility = useCallback(async (orderId: number, details: OrderRecordDetail[]) => {
     if (printFormatTarget !== "outer-carton" || details.length === 0) {
@@ -894,12 +931,13 @@ function PrintWorkbench({ title, reprintOrderId, reprintDetailId, clearReprint }
     }
   }, [detailsMap, message, refreshOuterEligibility, printableDetails, reprintDetailId]);
 
-  const selectOrder = useCallback((orderId: number, options?: { keepSelection?: boolean }) => {
-    setSelectedOrderId(orderId);
+  const selectOrder = useCallback((order: OrderRecord, options?: { keepSelection?: boolean }) => {
+    setSelectedOrderId(order.id);
+    setPinnedOrder(order);
     if (!options?.keepSelection) {
       setSelectedDetailIds(new Set());
     }
-    void loadOrderDetails(orderId);
+    void loadOrderDetails(order.id);
   }, [loadOrderDetails]);
 
   useEffect(() => {
@@ -912,7 +950,7 @@ function PrintWorkbench({ title, reprintOrderId, reprintDetailId, clearReprint }
     }
     const selectedOrderExists = selectedOrderId !== undefined && orders.some(order => order.id === selectedOrderId);
     if (!selectedOrderExists) {
-      selectOrder(orders[0].id);
+      selectOrder(orders[0]);
     }
   }, [orders, selectOrder, selectedOrderId]);
 
@@ -1261,19 +1299,30 @@ function PrintWorkbench({ title, reprintOrderId, reprintDetailId, clearReprint }
                 >
                   只显示未全部打印
                 </Checkbox>}
+                {orderKeyword.trim() ? (
+                  <Typography.Text type="secondary">搜索包含已打印完的订单</Typography.Text>
+                ) : null}
                 {selectedOrder ? (
                   <Typography.Text type="secondary">{selectedOrder.orderNo || selectedOrder.id}</Typography.Text>
                 ) : null}
               </Space>
             </div>
             <Select
-              showSearch
-              loading={orderLoading}
+              showSearch={!reprintOrderId}
+              loading={orderLoading || orderSearching}
               className="print-order-select"
-              placeholder="选择订单流水号"
+              placeholder="选择或搜索订单流水号"
               value={selectedOrderId}
               optionFilterProp="label"
-              onChange={(orderId) => selectOrder(Number(orderId))}
+              filterOption={orderKeyword.trim() ? false : undefined}
+              onSearch={reprintOrderId ? undefined : setOrderKeyword}
+              notFoundContent={orderSearching ? "搜索中…" : "没有匹配的订单"}
+              onChange={(orderId) => {
+                const order = orders.find(item => item.id === Number(orderId));
+                if (!order) return;
+                setOrderKeyword("");
+                selectOrder(order);
+              }}
               options={orders.map((order) => ({
                 value: order.id,
                 label: `${order.orderNo || order.id} ${order.customerName || ""}`.trim(),
