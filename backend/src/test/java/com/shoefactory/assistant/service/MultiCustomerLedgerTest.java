@@ -43,6 +43,30 @@ class MultiCustomerLedgerTest {
         assertTrue(result.getDevelopmentNoTree().stream().anyMatch(node->"1001".equals(node.getLabel())));
         verify(ledger).load(2L);
     }
+
+    @Test void cutoffIncludesTheSelectedDayAndOnlyCountsLinesWithExplicitDeliveryDatesInRange() {
+        var cutoff = LocalDate.of(2027, 2, 6);
+        var style = "1001";
+        var earlier = detail(13L, style, 30);
+        earlier.setDeliveryDate(cutoff.minusDays(1));
+        var onCutoff = detail(14L, style, 40);
+        onCutoff.setDeliveryDate(cutoff);
+        var afterCutoff = detail(15L, style, 50);
+        afterCutoff.setDeliveryDate(cutoff.plusDays(1));
+        var undated = detail(16L, style, 60);
+        var shipped = data.details().get(0);
+        shipped.setDeliveryDate(cutoff);
+        when(ledger.load(2L)).thenReturn(new LedgerDataService.Data(data.orders(),
+                List.of(shipped, earlier, onCutoff, afterCutoff, undated), data.tasks(), data.items(), Map.of()));
+
+        var rows = statistics.listUnshippedStylesThrough(2L, cutoff);
+
+        assertEquals(List.of(cutoff.minusDays(1), cutoff), rows.stream().map(row -> row.getDeliveryDate()).toList());
+        assertEquals(List.of(30, 40), rows.stream().map(row -> row.getUnshippedPairCount()).toList());
+        assertEquals(List.of(0, 100), rows.stream().map(row -> row.getShippedPairCount()).toList());
+        assertEquals(180, statistics.getOrderStatistics(2L).getUnshippedStyleStatistics().get(0).getUnshippedPairCount());
+    }
+
     @Test void reconciliationUsesTheConfirmationMonthForEachSelectedLine() {
         when(customers.require(2L)).thenReturn(customer);
         var sep=reconciliation.getMonthlyReconciliation("2026-09",2L);

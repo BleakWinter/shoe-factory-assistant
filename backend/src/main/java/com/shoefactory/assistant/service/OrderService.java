@@ -11,6 +11,7 @@ import com.shoefactory.assistant.dto.PageResponse;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.util.List;
 
 public interface OrderService {
@@ -46,6 +47,9 @@ public interface OrderService {
     OrderStatisticsResponse getOrderStatistics();
     OrderRecordResponse getOrder(Long id);
     OrderStatisticsResponse getOrderStatistics(Long customerId);
+
+    List<OrderStatisticsResponse.UnshippedStyleStatistic> listUnshippedStylesThrough(
+            Long customerId, LocalDate deliveryDateThrough);
 
     OrderRecordResponse recognizeOrder(Long orderId);
 

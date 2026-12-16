@@ -11,6 +11,7 @@ import com.shoefactory.assistant.dto.OrderUploadResponse;
 import com.shoefactory.assistant.dto.PageResponse;
 import com.shoefactory.assistant.service.OrderService;
 import org.springframework.core.io.UrlResource;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -22,6 +23,7 @@ import java.net.MalformedURLException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.util.List;
 
 @RestController
@@ -113,6 +115,14 @@ public class OrderController {
     @GetMapping("/statistics")
     public ApiResponse<OrderStatisticsResponse> getOrderStatistics(@RequestParam(required=false) Long customerId) {
         return ApiResponse.ok(orderService.getOrderStatistics(customerId));
+    }
+
+    @GetMapping("/statistics/unshipped")
+    public ApiResponse<List<OrderStatisticsResponse.UnshippedStyleStatistic>> listUnshippedStylesThrough(
+            @RequestParam(required = false) Long customerId,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate deliveryDateThrough
+    ) {
+        return ApiResponse.ok(orderService.listUnshippedStylesThrough(customerId, deliveryDateThrough));
     }
 
     @GetMapping("/{id}")

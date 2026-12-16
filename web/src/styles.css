@@ -1787,6 +1787,10 @@ a {
   justify-content: flex-end;
 }
 
+.unshipped-cutoff-controls {
+  flex-wrap: wrap;
+}
+
 .statistics-payment-note {
   min-width: 0;
 }

@@ -635,10 +635,17 @@ public class OrderServiceImpl implements OrderService {
         response.setUnpricedUnshippedPairs(unpricedUnshippedStatistics.totalPairs());
         response.setUnpricedUnshippedStyles(unpricedUnshippedStatistics.styles());
         response.setUnshippedInvoiceStatistics(buildUnshippedInvoiceStatistics(details, ordersById, shippedPairsByDetailId));
-        response.setUnshippedStyleStatistics(buildUnshippedStyleStatistics(details, ordersById, shippedPairsByDetailId));
+        response.setUnshippedStyleStatistics(buildUnshippedStyleStatistics(details, ordersById, shippedPairsByDetailId, null));
         response.setDevelopmentNoTree(buildDevelopmentNoStatisticsTree(buckets.values()));
         response.setTopDevelopmentNos(buildTopDevelopmentNoStatistics(buckets.values()));
         return response;
+    }
+
+    @Override
+    public List<UnshippedStyleStatistic> listUnshippedStylesThrough(Long customerId, LocalDate deliveryDateThrough) {
+        LedgerDataService.Data data = ledger.load(customerId);
+        return buildUnshippedStyleStatistics(data.details(), data.ordersById(), loadShippedPairsByDetailId(data),
+                deliveryDateThrough);
     }
 
     private List<StatisticsTimePoint> buildOrderCreatedTrend(LedgerDataService.Data data) {
@@ -863,10 +870,15 @@ public class OrderServiceImpl implements OrderService {
     private List<UnshippedStyleStatistic> buildUnshippedStyleStatistics(
             List<OrderRecordDetail> details,
             Map<Long, OrderRecord> ordersById,
-            Map<Long, Integer> shippedPairsByDetailId
+            Map<Long, Integer> shippedPairsByDetailId,
+            LocalDate deliveryDateThrough
     ) {
         Map<String, UnshippedStyleStatistic> statisticsByStyle = new LinkedHashMap<>();
         for (OrderRecordDetail detail : details) {
+            LocalDate deliveryDate = detail.getDeliveryDate();
+            if (deliveryDateThrough != null && (deliveryDate == null || deliveryDate.isAfter(deliveryDateThrough))) {
+                continue;
+            }
             int pairCount = detailPairCount(detail);
             int shippedPairCount = detail.getId() == null ? 0 : nullToZero(shippedPairsByDetailId.get(detail.getId()));
             int unshippedPairCount = Math.max(0, pairCount - shippedPairCount);
@@ -876,6 +888,9 @@ public class OrderServiceImpl implements OrderService {
                     ? "order-" + detail.getOrderId()
                     : "detail-" + (detail.getId() == null ? "unknown" : detail.getId());
             String key = orderKey + "::" + developmentNo;
+            if (deliveryDateThrough != null) {
+                key += "::" + deliveryDate;
+            }
             UnshippedStyleStatistic statistic = statisticsByStyle.computeIfAbsent(key, ignored ->
                     buildUnshippedStyleStatistic(detail, order, developmentNo));
             statistic.setPairCount(nullToZero(statistic.getPairCount()) + pairCount);

@@ -1,11 +1,11 @@
 import { Column, type ColumnConfig } from "@ant-design/charts";
 import { FileSearchOutlined, ReloadOutlined } from "@ant-design/icons";
-import { App, Button, Empty, Modal, Segmented, Select, Skeleton, Space, Statistic, Table, Tag, Typography } from "antd";
+import { Alert, App, Button, DatePicker, Empty, Modal, Segmented, Select, Skeleton, Space, Statistic, Table, Tag, Typography } from "antd";
 import { useCustomers } from "../hooks/useCustomers";
 import type { ColumnsType } from "antd/es/table";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { fetchOrderStatistics } from "../api/statisticsApi";
+import { fetchOrderStatistics, fetchUnshippedStylesThrough } from "../api/statisticsApi";
 import type {
   DevelopmentNoOrderReference,
   DevelopmentNoStatisticNode,
@@ -139,6 +139,13 @@ interface UnshippedStyleRow extends UnshippedStyleStatistic {
   remainingDays?: number;
   usesDefaultDeliveryDate: boolean;
   countdownTone: ReturnType<typeof getCountdownTone>;
+}
+
+interface UnshippedCutoffResult {
+  date: string;
+  customerId?: number;
+  rows: UnshippedStyleStatistic[];
+  error?: string;
 }
 
 interface ShippedOrderStatisticRow {
@@ -309,6 +316,9 @@ export default function ShoeStatisticsPage() {
   const [activeStatistic, setActiveStatistic] = useState<StatisticModalType | null>(null);
   const [timeGranularity, setTimeGranularity] = useState<TimeGranularity>("month");
   const [unshippedSortMode, setUnshippedSortMode] = useState<UnshippedSortMode>("deadline");
+  const [deliveryDateThrough, setDeliveryDateThrough] = useState<string | null>(null);
+  const [cutoffResult, setCutoffResult] = useState<UnshippedCutoffResult>();
+  const [cutoffAttempt, setCutoffAttempt] = useState(0);
   const [orderReferenceNode, setOrderReferenceNode] = useState<DevelopmentNoStatisticNode | null>(null);
   const [selectedShippedPeriod, setSelectedShippedPeriod] = useState<string | null>(null);
 
@@ -338,6 +348,31 @@ export default function ShoeStatisticsPage() {
     void loadStatistics();
   }, [loadStatistics]);
 
+  useEffect(() => {
+    if (activeStatistic !== "unshipped" || !deliveryDateThrough) {
+      return;
+    }
+    const controller = new AbortController();
+    void fetchUnshippedStylesThrough(deliveryDateThrough, customerId, controller.signal).then(
+      (rows) => {
+        if (!controller.signal.aborted) {
+          setCutoffResult({ date: deliveryDateThrough, customerId, rows });
+        }
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) {
+          setCutoffResult({
+            date: deliveryDateThrough,
+            customerId,
+            rows: [],
+            error: error instanceof Error ? error.message : "请重试",
+          });
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [activeStatistic, cutoffAttempt, customerId, deliveryDateThrough]);
+
   const openStatistic = useCallback((type: StatisticModalType) => {
     setActiveStatistic(type);
     setSelectedShippedPeriod(null);
@@ -346,6 +381,8 @@ export default function ShoeStatisticsPage() {
     }
     if (type === "unshipped") {
       setUnshippedSortMode("deadline");
+      setDeliveryDateThrough(null);
+      setCutoffResult(undefined);
     }
   }, []);
 
@@ -353,15 +390,17 @@ export default function ShoeStatisticsPage() {
     () => buildStyleRankingRows(statistics?.developmentNoTree || []),
     [statistics?.developmentNoTree],
   );
-  const unshippedStyleBaseRows = useMemo(
-    () => buildUnshippedStyleRows(statistics?.unshippedStyleStatistics || []),
-    [statistics?.unshippedStyleStatistics],
-  );
+  const currentCutoff = cutoffResult?.date === deliveryDateThrough && cutoffResult.customerId === customerId
+    ? cutoffResult
+    : undefined;
+  const unshippedStyles = deliveryDateThrough ? currentCutoff?.rows : statistics?.unshippedStyleStatistics;
+  const unshippedStyleBaseRows = useMemo(() => buildUnshippedStyleRows(unshippedStyles || []), [unshippedStyles]);
   const unshippedStyleRows = useMemo(
     () => sortUnshippedStyleRows(unshippedStyleBaseRows, unshippedSortMode),
     [unshippedSortMode, unshippedStyleBaseRows],
   );
   const unshippedRankingRows = useMemo(() => unshippedStyleRows.slice(0, 12), [unshippedStyleRows]);
+  const unshippedPairsInView = unshippedStyleRows.reduce((total, row) => total + (row.unshippedPairCount || 0), 0);
   const maxUnshippedPairCount = useMemo(
     () => Math.max(1, ...unshippedRankingRows.map((row) => row.unshippedPairCount || 0)),
     [unshippedRankingRows],
@@ -384,7 +423,7 @@ export default function ShoeStatisticsPage() {
     total: "创建订单双数趋势",
     shipped: "出货对数趋势",
     payment: "出货总货款趋势",
-    unshipped: "未出货款出货倒计时",
+    unshipped: "未出货明细",
     styles: "款号数量排名",
   };
   const unshippedSortTitle = unshippedSortMode === "deadline"
@@ -611,7 +650,7 @@ export default function ShoeStatisticsPage() {
         render: (value?: string) => formatText(value),
       },
       {
-        title: "出货日期",
+        title: deliveryDateThrough ? "约定交期" : "出货日期",
         key: "deliveryDate",
         width: 150,
         render: (_value, row) => (
@@ -654,7 +693,7 @@ export default function ShoeStatisticsPage() {
         render: (value?: number) => `${formatCount(value)} 双`,
       },
     ],
-    [],
+    [deliveryDateThrough],
   );
   const unpricedUnshippedStyleColumns = useMemo<ColumnsType<UnpricedUnshippedStyle>>(
     () => [
@@ -725,6 +764,7 @@ export default function ShoeStatisticsPage() {
             </button>
             <button className="statistics-metric statistics-metric-button" type="button" onClick={() => openStatistic("unshipped")}>
               <Statistic title="未出货对数" value={statistics?.unshippedPairs || 0} suffix="双" />
+              <Typography.Text type="secondary" className="statistics-metric-note">按交期查看待出货明细</Typography.Text>
             </button>
             <button className="statistics-metric statistics-metric-button" type="button" onClick={() => openStatistic("styles")}>
               <Statistic title="款号数量" value={statistics?.styleCount || 0} />
@@ -821,8 +861,46 @@ export default function ShoeStatisticsPage() {
           </>
         ) : null}
         {activeStatistic === "unshipped" ? (
-          unshippedStyleRows.length === 0 ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无数据" />
+          <div className="statistics-modal-controls unshipped-cutoff-controls">
+            <Space wrap>
+              <label htmlFor="statistics-delivery-date-through">约定交期截至（含当天）</label>
+              <DatePicker
+                id="statistics-delivery-date-through"
+                placeholder="选择交期截止日"
+                onChange={(date) => {
+                  const next = date?.format("YYYY-MM-DD") ?? null;
+                  if (next !== deliveryDateThrough) {
+                    setDeliveryDateThrough(next);
+                    setCutoffResult(undefined);
+                  }
+                }}
+              />
+            </Space>
+            {currentCutoff && !currentCutoff.error ? (
+              <Typography.Text strong role="status">
+                {formatCount(unshippedStyleRows.length)} 条，{formatCount(unshippedPairsInView)} 双待出货
+              </Typography.Text>
+            ) : null}
+          </div>
+        ) : null}
+        {activeStatistic === "unshipped" ? (
+          deliveryDateThrough && !currentCutoff ? (
+            <Skeleton active title={false} paragraph={{ rows: 3 }} />
+          ) : currentCutoff?.error ? (
+            <Alert
+              type="error"
+              showIcon
+              message="未出货明细加载失败"
+              description={currentCutoff.error}
+              action={(
+                <Button size="small" onClick={() => {
+                  setCutoffResult(undefined);
+                  setCutoffAttempt((attempt) => attempt + 1);
+                }}>重试</Button>
+              )}
+            />
+          ) : unshippedStyleRows.length === 0 ? (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={deliveryDateThrough ? "截止日内没有待出货明细" : "暂无未出货明细"} />
           ) : (
             <>
               <div className="unshipped-ranking-panel">
@@ -832,9 +910,11 @@ export default function ShoeStatisticsPage() {
                     <Typography.Text type="secondary">
                       显示前 {unshippedRankingRows.length} 款，共 {unshippedStyleRows.length} 个未出货款
                     </Typography.Text>
-                    <Typography.Text type="secondary" className="unshipped-default-rule">
-                      未填写出货日期时，按订单创建日期顺延 1 个月计算，并标记为“默认”
-                    </Typography.Text>
+                    {deliveryDateThrough ? null : (
+                      <Typography.Text type="secondary" className="unshipped-default-rule">
+                        未填写出货日期时，按订单创建日期顺延 1 个月计算，并标记为“默认”
+                      </Typography.Text>
+                    )}
                   </div>
                   <div className="unshipped-ranking-actions">
                     <Segmented
@@ -907,7 +987,7 @@ export default function ShoeStatisticsPage() {
               </div>
 
               <Typography.Title level={5} className="unshipped-table-title">
-                全部未出货款
+                {deliveryDateThrough ? "截止日内未出货款" : "全部未出货款"}
               </Typography.Title>
               <Table<UnshippedStyleRow>
                 rowKey="key"
